@@ -89,12 +89,6 @@ function RedMacBook3D({ screenLabel }: { screenLabel: string }) {
 
   return (
     <div className="relative flex items-center justify-center w-full h-[260px] md:h-[300px] select-none">
-      {/* Soft crimson ambient glow behind laptop */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute w-56 h-56 rounded-full bg-red-600/20 blur-3xl"
-      />
-
       <div className="transform scale-[1.35] md:scale-[1.48]">
         <div
           className="macbook-container"
