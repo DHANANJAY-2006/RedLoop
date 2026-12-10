@@ -2,13 +2,14 @@
 
 import { useMemo, useState } from "react";
 import { API_BASE } from "@/lib/useCampaign";
-import { PanelShell } from "./PanelShell";
+import { RevealSection } from "./RevealSection";
 
 type ShieldMode = "code" | "dependencies" | "url" | "github";
 type Depth = "basic" | "major" | "deep";
 type Focus = "all" | "breach" | "bug";
 type FailOn = "critical" | "high" | "medium" | "none";
-type TriageFilter = "show" | "review" | "all";
+type TriageFilter = "all" | "show" | "review";
+type SeverityFilter = "all" | "critical" | "high" | "medium" | "low";
 type EvidenceTab = "sarif" | "cyclonedx" | "openvex" | "fix_brief";
 type FindingStatus = "open" | "accepted" | "suppressed" | "fixed";
 
@@ -60,35 +61,36 @@ const MODES: {
   id: ShieldMode;
   name: string;
   badge: string;
-  description: string;
+  summary: string;
+  highlights: string[];
 }[] = [
   {
     id: "code",
     name: "Code Audit",
-    badge: "{ }",
-    description:
-      "Static scan for secrets, SQLi, deserialization, eval, path traversal, and TLS bugs.",
+    badge: "SAST",
+    summary: "Static rules for leaked secrets, SQLi, deserialization, eval, and path traversal.",
+    highlights: ["AWS / PEM / API keys", "Python & JS/TS sinks", "Depth & focus filters"],
   },
   {
     id: "dependencies",
     name: "Dependencies",
     badge: "OSV",
-    description:
-      "Match npm/PyPI manifests against OSV.dev CVEs with noise triage & fix versions.",
+    summary: "Manifest CVE matching via OSV.dev with noise triage and fixed-version paths.",
+    highlights: ["package.json & PyPI", "Supply-chain risk 0–100", "CycloneDX 1.5 SBOM"],
   },
   {
     id: "url",
     name: "Live Probe",
     badge: "HTTP",
-    description:
-      "Probe security headers, CORS reflection, exposed files, and error leaks.",
+    summary: "SSRF-guarded blackbox header checks, CORS reflection, exposed files, and smoke tests.",
+    highlights: ["HSTS / CSP / CORS checks", "Exposed .env & .git", "Internal /t sandbox probe"],
   },
   {
     id: "github",
     name: "GitHub Audit",
-    badge: "GIT",
-    description:
-      "Audit repo security posture, secret scanning, and GitHub Actions workflows.",
+    badge: "POSTURE",
+    summary: "Public repository posture, secret scanning status, and GitHub Actions workflow risks.",
+    highlights: ["pull_request_target", "Unpinned @main actions", "curl-pipe-shell checks"],
   },
 ];
 
@@ -136,17 +138,31 @@ const SEVERITY_BADGE: Record<ShieldFinding["severity"], string> = {
   info: "border-zinc-700 bg-zinc-800/60 text-zinc-400",
 };
 
+const SEVERITY_BAR: Record<ShieldFinding["severity"], string> = {
+  critical: "bg-rose-500",
+  high: "bg-red-500",
+  medium: "bg-amber-400",
+  low: "bg-sky-400",
+  info: "bg-zinc-600",
+};
+
 export function RedShield() {
   const [mode, setMode] = useState<ShieldMode>("code");
-  const [inputs, setInputs] = useState<Record<ShieldMode, { input: string; filename: string }>>(DEFAULT_INPUTS);
+  const [inputs, setInputs] =
+    useState<Record<ShieldMode, { input: string; filename: string }>>(DEFAULT_INPUTS);
   const [depth, setDepth] = useState<Depth>("deep");
   const [focus, setFocus] = useState<Focus>("all");
   const [failOn, setFailOn] = useState<FailOn>("high");
   const [triageFilter, setTriageFilter] = useState<TriageFilter>("all");
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [expandedFp, setExpandedFp] = useState<string | null>(null);
   const [evidenceTab, setEvidenceTab] = useState<EvidenceTab>("sarif");
   const [baseline, setBaseline] = useState<string[]>([]);
   const [newOnly, setNewOnly] = useState(false);
   const [triageStates, setTriageStates] = useState<Record<string, FindingStatus>>({});
+  const [editorOpen, setEditorOpen] = useState(true);
+  const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ShieldResponse | null>(null);
@@ -160,8 +176,16 @@ export function RedShield() {
     }));
   };
 
-  const runScan = async () => {
-    if (!current.input.trim()) return;
+  const runScan = async (override?: {
+    mode?: ShieldMode;
+    input?: string;
+    filename?: string;
+  }) => {
+    const activeMode = override?.mode ?? mode;
+    const activeInput = override?.input ?? inputs[activeMode].input;
+    const activeFilename = override?.filename ?? inputs[activeMode].filename;
+    if (!activeInput.trim()) return;
+
     setLoading(true);
     setError(null);
     try {
@@ -169,9 +193,9 @@ export function RedShield() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          mode,
-          input: current.input,
-          filename: current.filename,
+          mode: activeMode,
+          input: activeInput,
+          filename: activeFilename,
           depth,
           focus,
           fail_on: failOn,
@@ -183,7 +207,10 @@ export function RedShield() {
       if (!res.ok) {
         setError(data?.detail ?? `Scan failed (${res.status})`);
       } else {
-        setResult(data as ShieldResponse);
+        const parsed = data as ShieldResponse;
+        setResult(parsed);
+        setExpandedFp(parsed.findings[0]?.fingerprint ?? null);
+        setEditorOpen(false);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Network error");
@@ -192,16 +219,20 @@ export function RedShield() {
     }
   };
 
-  const visibleFindings = useMemo(() => {
+  const filteredFindings = useMemo(() => {
     if (!result) return [];
-    if (triageFilter === "show") {
-      return result.findings.filter((f) => f.triage === "show");
-    }
-    if (triageFilter === "review") {
-      return result.findings.filter((f) => f.triage === "show" || f.triage === "review");
-    }
-    return result.findings;
-  }, [result, triageFilter]);
+    const q = searchQuery.trim().toLowerCase();
+    return result.findings.filter((f) => {
+      if (triageFilter === "show" && f.triage !== "show") return false;
+      if (triageFilter === "review" && f.triage === "hide") return false;
+      if (severityFilter !== "all" && f.severity !== severityFilter) return false;
+      if (q) {
+        const hay = `${f.title} ${f.description} ${f.file ?? ""} ${f.cwe ?? ""} ${f.package_name ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [result, triageFilter, severityFilter, searchQuery]);
 
   const evidencePreview = useMemo(() => {
     if (!result) return "";
@@ -227,191 +258,217 @@ export function RedShield() {
     URL.revokeObjectURL(url);
   };
 
-  const saveBaseline = () => {
-    if (!result) return;
-    setBaseline(result.findings.map((f) => f.fingerprint));
+  const copyEvidence = async () => {
+    if (!evidencePreview) return;
+    await navigator.clipboard.writeText(evidencePreview);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
   };
 
   return (
-    <section className="w-full h-full flex flex-col">
-      {/* Mode selector — matches TechniquePicker tiles */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 w-full flex-shrink-0 mb-3">
-        {MODES.map((m) => {
-          const active = mode === m.id;
-          return (
-            <button
-              key={m.id}
-              onClick={() => {
-                setMode(m.id);
-                setError(null);
-              }}
-              disabled={loading}
-              className={[
-                "group relative rounded-lg border px-3 py-2 text-left transition-all",
-                active
-                  ? "border-red-500/80 bg-red-500/[0.08] shadow-[0_0_0_1px_rgba(239,68,68,0.35),0_0_24px_-6px_rgba(239,68,68,0.45)]"
-                  : "border-zinc-800 bg-zinc-950/60 hover:border-zinc-600 hover:bg-zinc-900/60",
-                loading && "opacity-60 cursor-not-allowed",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-            >
-              <div className="flex items-center justify-between gap-2 whitespace-nowrap">
-                <span
-                  className={[
-                    "text-xs md:text-sm font-semibold tracking-tight",
-                    active ? "text-red-100" : "text-zinc-100",
-                  ].join(" ")}
-                >
-                  {m.name}
-                </span>
-                <span
-                  className={[
-                    "font-mono text-[10px] px-1.5 py-0.5 rounded",
-                    active
-                      ? "text-red-300 bg-red-500/10"
-                      : "text-zinc-500 bg-zinc-900 group-hover:text-zinc-300",
-                  ].join(" ")}
-                >
-                  {m.badge}
-                </span>
+    <div className="w-full space-y-6 pb-10">
+      {/* Shield Overview Banner */}
+      <section className="pl-fade-rise rounded-xl border border-zinc-800/90 bg-zinc-950/65 p-5 md:p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="max-w-2xl space-y-2">
+            <div className="inline-flex items-center gap-2 rounded-full border border-red-500/40 bg-red-500/10 px-2.5 py-0.5 text-[10px] font-mono uppercase tracking-widest text-red-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
+              Shield Command · AppSec Posture &amp; Release Evidence
+            </div>
+            <h1 className="text-xl md:text-2xl font-semibold text-zinc-100 tracking-tight">
+              Find risk before release — code, dependencies, live endpoints &amp; GitHub repos.
+            </h1>
+            <p className="text-xs md:text-sm text-zinc-400 leading-relaxed">
+              Red-Shield runs static security audits, live OSV.dev vulnerability lookups,
+              SSRF-guarded blackbox probes, and GitHub posture checks — then scores policy
+              gates and builds SARIF 2.1.0, CycloneDX SBOM, and OpenVEX artifacts.
+            </p>
+          </div>
+
+          {/* 4-stage pipeline pill strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2 text-[11px] font-mono">
+            {[
+              ["01", "Ingest Target"],
+              ["02", "Noise Triage"],
+              ["03", "Policy Gate"],
+              ["04", "SARIF / VEX"],
+            ].map(([num, label]) => (
+              <div
+                key={num}
+                className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-zinc-300"
+              >
+                <span className="text-red-400 font-semibold">{num}</span>
+                <span>{label}</span>
               </div>
-              <p className="mt-1 text-[11px] text-zinc-500 line-clamp-1">
-                {m.description}
-              </p>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Controls strip */}
-      <div className="flex flex-wrap items-center gap-2 mb-3 flex-shrink-0 text-xs">
-        {mode === "code" && (
-          <>
-            <SelectGroup
-              label="Depth"
-              value={depth}
-              options={["basic", "major", "deep"]}
-              onChange={(v) => setDepth(v as Depth)}
-            />
-            <SelectGroup
-              label="Focus"
-              value={focus}
-              options={["all", "breach", "bug"]}
-              onChange={(v) => setFocus(v as Focus)}
-            />
-          </>
-        )}
-
-        <SelectGroup
-          label="Gate"
-          value={failOn}
-          options={["critical", "high", "medium", "none"]}
-          onChange={(v) => setFailOn(v as FailOn)}
-        />
-
-        {baseline.length > 0 && (
-          <button
-            onClick={() => setNewOnly((v) => !v)}
-            className={[
-              "px-2.5 py-1 rounded border text-[11px] font-mono transition-colors",
-              newOnly
-                ? "border-red-500/70 bg-red-500/10 text-red-200"
-                : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200",
-            ].join(" ")}
-          >
-            new-only ({baseline.length} baselined)
-          </button>
-        )}
-
-        <div className="ml-auto">
-          <button
-            onClick={runScan}
-            disabled={loading || !current.input.trim()}
-            className="px-6 py-2 rounded-full text-sm font-semibold bg-red-600 hover:bg-red-500 text-white shadow-[0_0_28px_-8px_rgba(239,68,68,0.85)] disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-          >
-            {loading ? "Scanning..." : "Run Shield Scan →"}
-          </button>
+            ))}
+          </div>
         </div>
-      </div>
+      </section>
 
-      {/* 4-panel Red-Shield workbench */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 md:grid-rows-2 gap-3">
-        {/* 01 · Target Input */}
-        <PanelShell step="01" title="Target Input" tone="rose" active={loading}>
-          <div className="flex flex-col h-full gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              {(mode === "code" || mode === "dependencies") && (
-                <input
-                  value={current.filename}
-                  onChange={(e) => updateCurrent({ filename: e.target.value })}
-                  placeholder={mode === "code" ? "app.py" : "package.json"}
-                  className="rounded border border-zinc-800 bg-zinc-900/70 px-2 py-1 text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none w-40"
+      {/* Unified Scan Launcher Bar */}
+      <section className="rounded-xl border border-zinc-800 bg-zinc-950/75 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-zinc-800 bg-zinc-900/50">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {MODES.map((m) => {
+              const active = mode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    setMode(m.id);
+                    setEditorOpen(true);
+                    setError(null);
+                  }}
+                  className={[
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border transition-all",
+                    active
+                      ? "border-red-500/80 bg-red-500/15 text-red-100 shadow-[0_0_20px_-6px_rgba(239,68,68,0.6)]"
+                      : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
+                  ].join(" ")}
+                >
+                  <span>{m.name}</span>
+                  <span className="font-mono text-[10px] text-red-300/80">
+                    {m.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {mode === "code" && (
+              <>
+                <SelectGroup
+                  label="Depth"
+                  value={depth}
+                  options={["basic", "major", "deep"]}
+                  onChange={(v) => setDepth(v as Depth)}
                 />
-              )}
-              <div className="flex flex-wrap gap-1.5 ml-auto">
+                <SelectGroup
+                  label="Focus"
+                  value={focus}
+                  options={["all", "breach", "bug"]}
+                  onChange={(v) => setFocus(v as Focus)}
+                />
+              </>
+            )}
+
+            <SelectGroup
+              label="Gate"
+              value={failOn}
+              options={["critical", "high", "medium", "none"]}
+              onChange={(v) => setFailOn(v as FailOn)}
+            />
+
+            {baseline.length > 0 && (
+              <button
+                onClick={() => setNewOnly((v) => !v)}
+                className={[
+                  "px-2.5 py-1 rounded border text-[11px] font-mono",
+                  newOnly
+                    ? "border-red-500/70 bg-red-500/10 text-red-200"
+                    : "border-zinc-800 text-zinc-400 hover:text-zinc-200",
+                ].join(" ")}
+              >
+                new-only ({baseline.length})
+              </button>
+            )}
+
+            {result && (
+              <button
+                onClick={() => setEditorOpen((o) => !o)}
+                className="px-2.5 py-1 rounded border border-zinc-800 hover:border-zinc-600 text-[11px] font-mono text-zinc-400 hover:text-zinc-200"
+              >
+                {editorOpen ? "Hide Input" : "Edit Input"}
+              </button>
+            )}
+
+            <button
+              onClick={() => runScan()}
+              disabled={loading || !current.input.trim()}
+              className="px-5 py-1.5 rounded-full text-xs md:text-sm font-semibold bg-red-600 hover:bg-red-500 text-white shadow-[0_0_28px_-6px_rgba(239,68,68,0.85)] disabled:opacity-50 transition-all"
+            >
+              {loading ? "Scanning..." : "Run Shield Scan →"}
+            </button>
+          </div>
+        </div>
+
+        {editorOpen && (
+          <div className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                  Target:
+                </span>
+                {(mode === "code" || mode === "dependencies") && (
+                  <input
+                    value={current.filename}
+                    onChange={(e) => updateCurrent({ filename: e.target.value })}
+                    placeholder={mode === "code" ? "app.py" : "package.json"}
+                    className="rounded border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none w-44"
+                  />
+                )}
+                {mode === "url" && (
+                  <span className="text-zinc-400 font-mono text-[11px]">
+                    Enter http(s):// URL or &quot;sandbox&quot; for internal /t target
+                  </span>
+                )}
+                {mode === "github" && (
+                  <span className="text-zinc-400 font-mono text-[11px]">
+                    Public repository slug or GitHub URL
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
                 {mode === "code" && (
-                  <button
+                  <PresetBtn
+                    label="Load Vulnerable Sample"
                     onClick={() =>
                       updateCurrent({ input: CODE_SAMPLE, filename: "app.py" })
                     }
-                    className="px-2 py-0.5 rounded border border-zinc-800 hover:border-zinc-600 text-zinc-400 hover:text-zinc-200"
-                  >
-                    Load Vulnerable Sample
-                  </button>
+                  />
                 )}
                 {mode === "dependencies" && (
                   <>
-                    <button
+                    <PresetBtn
+                      label="package.json sample"
                       onClick={() =>
                         updateCurrent({
                           input: PKG_SAMPLE,
                           filename: "package.json",
                         })
                       }
-                      className="px-2 py-0.5 rounded border border-zinc-800 hover:border-zinc-600 text-zinc-400 hover:text-zinc-200"
-                    >
-                      npm sample
-                    </button>
-                    <button
+                    />
+                    <PresetBtn
+                      label="requirements.txt sample"
                       onClick={() =>
                         updateCurrent({
                           input: REQ_SAMPLE,
                           filename: "requirements.txt",
                         })
                       }
-                      className="px-2 py-0.5 rounded border border-zinc-800 hover:border-zinc-600 text-zinc-400 hover:text-zinc-200"
-                    >
-                      PyPI sample
-                    </button>
+                    />
                   </>
                 )}
                 {mode === "url" && (
-                  <button
+                  <PresetBtn
+                    label="Internal Sandbox (/t)"
                     onClick={() => updateCurrent({ input: "sandbox" })}
-                    className="px-2 py-0.5 rounded border border-zinc-800 hover:border-zinc-600 text-zinc-400 hover:text-zinc-200"
-                  >
-                    Use Internal Sandbox (/t)
-                  </button>
+                  />
                 )}
                 {mode === "github" && (
                   <>
-                    <button
-                      onClick={() =>
-                        updateCurrent({ input: "pallets/flask" })
-                      }
-                      className="px-2 py-0.5 rounded border border-zinc-800 hover:border-zinc-600 text-zinc-400 hover:text-zinc-200"
-                    >
-                      pallets/flask
-                    </button>
-                    <button
+                    <PresetBtn
+                      label="pallets/flask"
+                      onClick={() => updateCurrent({ input: "pallets/flask" })}
+                    />
+                    <PresetBtn
+                      label="DHANANJAY-2006/RedLoop"
                       onClick={() =>
                         updateCurrent({ input: "DHANANJAY-2006/RedLoop" })
                       }
-                      className="px-2 py-0.5 rounded border border-zinc-800 hover:border-zinc-600 text-zinc-400 hover:text-zinc-200"
-                    >
-                      RedLoop
-                    </button>
+                    />
                   </>
                 )}
               </div>
@@ -422,10 +479,11 @@ export function RedShield() {
                 value={current.input}
                 onChange={(e) => updateCurrent({ input: e.target.value })}
                 spellCheck={false}
-                className="flex-1 min-h-[120px] w-full resize-none rounded border border-zinc-800 bg-zinc-900/70 p-2.5 text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
+                rows={7}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
                 placeholder={
                   mode === "code"
-                    ? "Paste source code to audit..."
+                    ? "Paste source code to scan..."
                     : "Paste package.json or requirements.txt..."
                 }
               />
@@ -433,226 +491,168 @@ export function RedShield() {
               <input
                 value={current.input}
                 onChange={(e) => updateCurrent({ input: e.target.value })}
-                className="w-full rounded border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900/70 px-3.5 py-2.5 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
                 placeholder={
                   mode === "url"
-                    ? "https://example.com or 'sandbox'"
+                    ? "https://example.com or sandbox"
                     : "owner/repo or https://github.com/owner/repo"
                 }
               />
             )}
-
-            {result && result.steps.length > 0 && (
-              <div className="rounded border border-zinc-800/80 bg-zinc-900/40 px-2.5 py-1.5 text-[11px] text-zinc-400 space-y-0.5">
-                {result.steps.map((s, idx) => (
-                  <div key={idx} className="truncate">
-                    <span className="text-red-400 mr-1.5">›</span>
-                    {s}
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
-        </PanelShell>
+        )}
 
-        {/* 02 · Findings & Triage */}
-        <PanelShell
-          step="02"
-          title="Findings & Triage"
-          tone="amber"
-          active={loading}
-        >
-          <div className="flex flex-col h-full gap-2">
-            <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider">
-              <div className="flex gap-1">
-                {(
-                  [
-                    ["show", "Actionable"],
-                    ["review", "Review+"],
-                    ["all", "All"],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    onClick={() => setTriageFilter(k)}
-                    className={[
-                      "px-2 py-0.5 rounded border transition-colors",
-                      triageFilter === k
-                        ? "border-amber-400/60 bg-amber-400/10 text-amber-200"
-                        : "border-zinc-800 text-zinc-500 hover:text-zinc-300",
-                    ].join(" ")}
-                  >
-                    {lbl}
-                  </button>
-                ))}
+        {error && (
+          <div className="mx-4 mb-4 rounded border border-rose-900 bg-rose-950/40 px-3 py-2 text-xs text-rose-300 font-mono">
+            {error}
+          </div>
+        )}
+      </section>
+
+      {/* Idle Capability Showcase (shown before first scan) */}
+      {!result && (
+        <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          {MODES.map((m) => (
+            <div
+              key={m.id}
+              className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-4 flex flex-col justify-between gap-3 hover:border-red-500/40 transition-colors"
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold text-zinc-100">
+                    {m.name}
+                  </span>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-red-500/10 text-red-300 border border-red-500/30">
+                    {m.badge}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  {m.summary}
+                </p>
+                <ul className="space-y-1 pt-1 text-[11px] font-mono text-zinc-500">
+                  {m.highlights.map((h) => (
+                    <li key={h}>
+                      <span className="text-red-400 mr-1.5">·</span>
+                      {h}
+                    </li>
+                  ))}
+                </ul>
               </div>
-              {result && (
-                <span className="text-zinc-500">
-                  {visibleFindings.length} / {result.all_findings_count} shown
-                </span>
-              )}
+
+              <button
+                onClick={() => {
+                  setMode(m.id);
+                  runScan({
+                    mode: m.id,
+                    input: inputs[m.id].input,
+                    filename: inputs[m.id].filename,
+                  });
+                }}
+                disabled={loading}
+                className="w-full py-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 hover:border-red-500/60 hover:text-red-200 text-xs font-mono text-zinc-300 transition-colors"
+              >
+                Quick Scan {m.name} →
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {/* Active Scan Results — Asymmetric Posture Layout (distinct from Red-Arena 2x2) */}
+      {result && (
+        <div className="space-y-4 pl-fade-rise">
+          {/* Telemetry Ribbon */}
+          <section className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <div className="md:col-span-4 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                  Policy Gate ({result.policy.fail_on})
+                </div>
+                <div
+                  className={`mt-1 text-2xl font-bold tracking-tight ${
+                    result.policy.status === "PASS"
+                      ? "text-emerald-400"
+                      : "text-rose-400"
+                  }`}
+                >
+                  {result.policy.status}
+                </div>
+                <div className="text-[11px] text-zinc-500 mt-0.5 line-clamp-1">
+                  {result.policy.reasons[0] ?? "Release thresholds satisfied"}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                  Risk Score
+                </div>
+                <div
+                  className={`mt-1 text-2xl font-mono font-bold tabular-nums ${
+                    result.policy.risk_score >= 60
+                      ? "text-rose-400"
+                      : result.policy.risk_score >= 25
+                      ? "text-amber-300"
+                      : "text-emerald-400"
+                  }`}
+                >
+                  {result.policy.risk_score}
+                  <span className="text-xs text-zinc-600">/100</span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-24 rounded-full bg-zinc-800 overflow-hidden ml-auto">
+                  <div
+                    className={`h-full transition-all ${
+                      result.policy.risk_score >= 60
+                        ? "bg-rose-500"
+                        : result.policy.risk_score >= 25
+                        ? "bg-amber-400"
+                        : "bg-emerald-400"
+                    }`}
+                    style={{ width: `${result.policy.risk_score}%` }}
+                  />
+                </div>
+              </div>
             </div>
 
-            {!result ? (
-              <p className="text-zinc-600 text-xs">
-                Run a scan to inspect classified findings, CVEs, and noise
-                triage.
-              </p>
-            ) : visibleFindings.length === 0 ? (
-              <p className="text-emerald-400/80 text-xs">
-                No findings match the current filter.
-              </p>
-            ) : (
-              <div className="space-y-2 overflow-auto pr-1">
-                {visibleFindings.map((f) => {
-                  const status = triageStates[f.fingerprint] ?? "open";
-                  return (
-                    <div
-                      key={f.fingerprint}
-                      className="rounded border border-zinc-800 bg-zinc-900/70 p-2.5 text-xs space-y-1.5"
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[10px] uppercase font-semibold ${SEVERITY_BADGE[f.severity]}`}
-                        >
-                          {f.severity}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-950 text-[10px] uppercase text-zinc-400">
-                          {f.triage}
-                        </span>
-                        {f.cwe && (
-                          <span className="text-[10px] text-zinc-500">
-                            {f.cwe}
-                          </span>
-                        )}
-                        <span className="font-semibold text-zinc-100">
-                          {f.title}
-                        </span>
-                        <select
-                          aria-label="Finding triage status"
-                          value={status}
-                          onChange={(e) =>
-                            setTriageStates((prev) => ({
-                              ...prev,
-                              [f.fingerprint]: e.target.value as FindingStatus,
-                            }))
-                          }
-                          className="ml-auto rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-300"
-                        >
-                          <option value="open">Open</option>
-                          <option value="accepted">Accepted Risk</option>
-                          <option value="suppressed">Suppressed</option>
-                          <option value="fixed">Fixed</option>
-                        </select>
-                      </div>
-
-                      {(f.file || f.line) && (
-                        <div className="text-[11px] text-zinc-500">
-                          {f.file}
-                          {f.line ? `:${f.line}` : ""}
-                          {f.fixed_version ? ` · fix → ${f.fixed_version}` : ""}
-                        </div>
-                      )}
-
-                      <p className="text-zinc-400 leading-snug">
-                        {f.description}
-                      </p>
-
-                      {f.snippet && (
-                        <pre className="rounded bg-zinc-950/80 border border-zinc-800/80 px-2 py-1 text-[11px] text-rose-300 overflow-x-auto">
-                          {f.snippet}
-                        </pre>
-                      )}
-
-                      <div className="text-[11px] text-emerald-400/90">
-                        Fix: {f.remediation}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </PanelShell>
-
-        {/* 03 · Policy Gate & Risk */}
-        <PanelShell
-          step="03"
-          title="Policy Gate & Risk"
-          tone="sky"
-          active={loading}
-        >
-          {!result ? (
-            <p className="text-zinc-600 text-xs">
-              Release gate (PASS/FAIL), supply-chain risk score (0–100), and
-              baseline controls appear here.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded border border-zinc-800 bg-zinc-900/60 p-2.5">
-                  <div className="text-[10px] uppercase tracking-wider text-zinc-500">
-                    Policy Gate ({result.policy.fail_on})
-                  </div>
-                  <div
-                    className={`mt-1 text-2xl font-semibold ${
-                      result.policy.status === "PASS"
-                        ? "text-emerald-400"
-                        : "text-rose-400"
-                    }`}
-                  >
-                    {result.policy.status}
-                  </div>
-                  <div className="text-[11px] text-zinc-500">
-                    {result.policy.reasons[0] ?? "All release rules satisfied"}
-                  </div>
-                </div>
-
-                <div className="rounded border border-zinc-800 bg-zinc-900/60 p-2.5">
-                  <div className="text-[10px] uppercase tracking-wider text-zinc-500">
-                    Risk Score
-                  </div>
-                  <div
-                    className={`mt-1 text-2xl font-semibold tabular-nums ${
-                      result.policy.risk_score >= 60
-                        ? "text-rose-400"
-                        : result.policy.risk_score >= 25
-                        ? "text-amber-300"
-                        : "text-emerald-400"
-                    }`}
-                  >
-                    {result.policy.risk_score} / 100
-                  </div>
-                  <div className="text-[11px] text-zinc-500">
-                    Show: {result.triage_summary.show} · Review:{" "}
-                    {result.triage_summary.review} · Hide:{" "}
-                    {result.triage_summary.hide}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-2 text-center">
-                {(["critical", "high", "medium", "low"] as const).map((sev) => (
-                  <div
-                    key={sev}
-                    className="rounded border border-zinc-800 bg-zinc-900/50 py-2"
-                  >
-                    <div className="text-[10px] uppercase text-zinc-500">
-                      {sev}
-                    </div>
-                    <div className="text-lg font-semibold text-zinc-200 tabular-nums">
-                      {result.policy.counts[sev] ?? 0}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+            <div className="md:col-span-5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 grid grid-cols-4 gap-2 text-center">
+              {(["critical", "high", "medium", "low"] as const).map((sev) => (
                 <button
-                  onClick={saveBaseline}
-                  className="px-2.5 py-1 rounded border border-sky-800 hover:border-sky-600 text-sky-300 text-[11px]"
+                  key={sev}
+                  onClick={() =>
+                    setSeverityFilter((cur) => (cur === sev ? "all" : sev))
+                  }
+                  className={[
+                    "rounded-lg border py-2 transition-colors",
+                    severityFilter === sev
+                      ? "border-red-500/70 bg-red-500/10"
+                      : "border-zinc-800/90 bg-zinc-900/50 hover:border-zinc-700",
+                  ].join(" ")}
                 >
-                  Save as Baseline ({result.findings.length})
+                  <div className="text-[10px] font-mono uppercase text-zinc-500">
+                    {sev}
+                  </div>
+                  <div className="text-xl font-mono font-semibold text-zinc-100 tabular-nums">
+                    {result.policy.counts[sev] ?? 0}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="md:col-span-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 flex flex-col justify-between gap-2">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                Noise Triage &amp; Baseline
+              </div>
+              <div className="text-xs font-mono text-zinc-300">
+                Show {result.triage_summary.show} · Review{" "}
+                {result.triage_summary.review} · Hide{" "}
+                {result.triage_summary.hide}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() =>
+                    setBaseline(result.findings.map((f) => f.fingerprint))
+                  }
+                  className="px-2.5 py-1 rounded border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 text-[11px] font-mono text-red-200"
+                >
+                  Save Baseline
                 </button>
                 {baseline.length > 0 && (
                   <button
@@ -660,74 +660,272 @@ export function RedShield() {
                       setBaseline([]);
                       setNewOnly(false);
                     }}
-                    className="px-2.5 py-1 rounded border border-zinc-800 hover:border-zinc-600 text-zinc-400 text-[11px]"
+                    className="px-2 py-1 rounded border border-zinc-800 text-[11px] font-mono text-zinc-400 hover:text-zinc-200"
                   >
-                    Clear Baseline
+                    Clear
                   </button>
                 )}
               </div>
             </div>
-          )}
-        </PanelShell>
+          </section>
 
-        {/* 04 · Release Evidence */}
-        <PanelShell
-          step="04"
-          title="Release Evidence"
-          tone="emerald"
-          active={loading}
-        >
-          {!result ? (
-            <p className="text-zinc-600 text-xs">
-              SARIF 2.1.0, CycloneDX 1.5 SBOM, OpenVEX, and Markdown Fix Briefs
-              are generated here.
-            </p>
-          ) : (
-            <div className="flex flex-col h-full gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px] uppercase tracking-wider">
-                {(
-                  [
-                    ["sarif", "SARIF"],
-                    ["cyclonedx", "SBOM"],
-                    ["openvex", "OpenVEX"],
-                    ["fix_brief", "Fix Brief"],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    onClick={() => setEvidenceTab(k)}
-                    className={[
-                      "px-2 py-0.5 rounded border transition-colors",
-                      evidenceTab === k
-                        ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-300"
-                        : "border-zinc-800 text-zinc-500 hover:text-zinc-300",
-                    ].join(" ")}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-                <button
-                  onClick={downloadEvidence}
-                  className="ml-auto px-2 py-0.5 rounded border border-emerald-800 hover:border-emerald-600 text-emerald-300 normal-case tracking-normal"
-                >
-                  Download
-                </button>
+          {/* Asymmetric Master-Detail Workspace (7 / 5 split) */}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Left 7 cols: Findings Explorer */}
+            <div className="lg:col-span-7 rounded-xl border border-zinc-800 bg-zinc-950/75 overflow-hidden">
+              <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-zinc-800 bg-zinc-900/50">
+                <span className="text-xs font-semibold uppercase tracking-widest text-zinc-200">
+                  Findings ({filteredFindings.length})
+                </span>
+
+                <div className="flex items-center gap-1 text-[10px] font-mono uppercase">
+                  {(
+                    [
+                      ["all", "All"],
+                      ["show", "Actionable"],
+                      ["review", "Review+"],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      onClick={() => setTriageFilter(k)}
+                      className={[
+                        "px-2 py-0.5 rounded border",
+                        triageFilter === k
+                          ? "border-red-500/60 bg-red-500/15 text-red-200"
+                          : "border-zinc-800 text-zinc-500 hover:text-zinc-300",
+                      ].join(" ")}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter findings..."
+                  className="ml-auto rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs font-mono text-zinc-200 focus:border-red-500/60 focus:outline-none w-44"
+                />
               </div>
 
-              <pre className="flex-1 overflow-auto rounded border border-zinc-800 bg-zinc-950/70 p-2.5 text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap">
-                {evidencePreview}
-              </pre>
-            </div>
-          )}
-        </PanelShell>
-      </div>
+              {filteredFindings.length === 0 ? (
+                <div className="p-6 text-xs font-mono text-emerald-400">
+                  No findings match the current filter criteria.
+                </div>
+              ) : (
+                <div className="divide-y divide-zinc-800/80 max-h-[540px] overflow-auto">
+                  {filteredFindings.map((f) => {
+                    const expanded = expandedFp === f.fingerprint;
+                    const status = triageStates[f.fingerprint] ?? "open";
+                    return (
+                      <div key={f.fingerprint} className="p-3.5 hover:bg-zinc-900/35 transition-colors">
+                        <div className="flex items-start gap-2.5">
+                          <span
+                            className={`mt-1.5 h-2 w-2 rounded-full flex-shrink-0 ${SEVERITY_BAR[f.severity]}`}
+                          />
+                          <button
+                            onClick={() =>
+                              setExpandedFp(expanded ? null : f.fingerprint)
+                            }
+                            className="flex-1 text-left space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-mono uppercase font-semibold ${SEVERITY_BADGE[f.severity]}`}
+                              >
+                                {f.severity}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-900 text-[10px] font-mono uppercase text-zinc-400">
+                                {f.triage}
+                              </span>
+                              {f.cwe && (
+                                <span className="text-[10px] font-mono text-zinc-500">
+                                  {f.cwe}
+                                </span>
+                              )}
+                              <span className="text-xs md:text-sm font-semibold text-zinc-100">
+                                {f.title}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-zinc-500">
+                              {f.file ?? result.target}
+                              {f.line ? `:${f.line}` : ""}
+                              {f.fixed_version
+                                ? ` · upgrade → ${f.fixed_version}`
+                                : ""}
+                            </div>
+                          </button>
 
-      {error && (
-        <div className="mt-2 rounded border border-rose-900 bg-rose-950/40 px-3 py-1.5 text-xs text-rose-300 flex-shrink-0">
-          {error}
+                          <select
+                            aria-label="Finding triage status"
+                            value={status}
+                            onChange={(e) =>
+                              setTriageStates((prev) => ({
+                                ...prev,
+                                [f.fingerprint]: e.target.value as FindingStatus,
+                              }))
+                            }
+                            className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10px] font-mono text-zinc-300"
+                          >
+                            <option value="open">Open</option>
+                            <option value="accepted">Accepted Risk</option>
+                            <option value="suppressed">Suppressed</option>
+                            <option value="fixed">Fixed</option>
+                          </select>
+                        </div>
+
+                        {expanded && (
+                          <div className="mt-3 pl-4.5 space-y-2 text-xs">
+                            <p className="text-zinc-300 leading-relaxed">
+                              {f.description}
+                            </p>
+                            {f.snippet && (
+                              <pre className="rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-rose-300 overflow-x-auto">
+                                {f.snippet}
+                              </pre>
+                            )}
+                            <div className="rounded border border-emerald-900/40 bg-emerald-950/20 px-2.5 py-1.5 text-emerald-300/90">
+                              <span className="font-semibold">Remediation:</span>{" "}
+                              {f.remediation}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Right 5 cols: Execution Trace + Release Evidence */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold uppercase tracking-widest text-zinc-300">
+                    Scan Trace
+                  </span>
+                  <span className="font-mono text-[11px] text-zinc-500">
+                    {result.target}
+                  </span>
+                </div>
+                <div className="space-y-1 font-mono text-[11px] text-zinc-400">
+                  {result.steps.map((s, idx) => (
+                    <div key={idx} className="flex items-start gap-2">
+                      <span className="text-emerald-400">✓</span>
+                      <span>{s}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 overflow-hidden">
+                <div className="flex flex-wrap items-center gap-1.5 px-3 py-2.5 border-b border-zinc-800 bg-zinc-900/50 text-[10px] font-mono uppercase">
+                  {(
+                    [
+                      ["sarif", "SARIF 2.1.0"],
+                      ["cyclonedx", "CycloneDX"],
+                      ["openvex", "OpenVEX"],
+                      ["fix_brief", "Fix Brief"],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      onClick={() => setEvidenceTab(k)}
+                      className={[
+                        "px-2 py-1 rounded border transition-colors",
+                        evidenceTab === k
+                          ? "border-red-500/60 bg-red-500/15 text-red-200"
+                          : "border-zinc-800 text-zinc-500 hover:text-zinc-300",
+                      ].join(" ")}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+
+                  <div className="ml-auto flex gap-1.5">
+                    <button
+                      onClick={copyEvidence}
+                      className="px-2 py-1 rounded border border-zinc-800 hover:border-zinc-600 text-zinc-300 normal-case"
+                    >
+                      {copied ? "Copied" : "Copy"}
+                    </button>
+                    <button
+                      onClick={downloadEvidence}
+                      className="px-2 py-1 rounded border border-emerald-800 hover:border-emerald-600 text-emerald-300 normal-case"
+                    >
+                      Download
+                    </button>
+                  </div>
+                </div>
+
+                <pre className="max-h-[360px] overflow-auto p-3 font-mono text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap">
+                  {evidencePreview}
+                </pre>
+              </div>
+            </div>
+          </section>
         </div>
       )}
-    </section>
+
+      {/* Informative Reference Guide (always available below) */}
+      <section className="pt-4 mx-auto w-full max-w-5xl border-t border-zinc-900">
+        <RevealSection title="How Red-Shield works">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs md:text-sm">
+            <div>
+              <span className="text-red-400 font-semibold">Code Audit (SAST)</span>{" "}
+              — Scans source files with depth-aware rules (`basic`, `major`,
+              `deep`) and focus modes (`breach` vs `bug`) to flag hardcoded
+              credentials, SQL interpolation, unsafe YAML/pickle deserialization,
+              shell injection, path traversal, and disabled TLS checks.
+            </div>
+            <div>
+              <span className="text-amber-300 font-semibold">
+                OSV Dependency &amp; Noise Triage
+              </span>{" "}
+              — Parses `package.json` and `requirements.txt`, queries the live
+              OSV.dev batch API, computes a deterministic 0–100 supply-chain risk
+              score, and separates actionable findings (`show`) from low-signal
+              noise (`review` / `hide`).
+            </div>
+            <div>
+              <span className="text-sky-400 font-semibold">
+                Live Blackbox &amp; Smoke Probing
+              </span>{" "}
+              — Validates external URLs against SSRF (blocking private, loopback,
+              and link-local IPs), checks security headers, CORS origin
+              reflection, exposed paths, and lets you safely probe RedLoop&apos;s
+              internal `/t` sandbox.
+            </div>
+            <div>
+              <span className="text-emerald-400 font-semibold">
+                Policy Gates &amp; Release Evidence
+              </span>{" "}
+              — Enforces release thresholds (`PASS`/`FAIL`), supports baseline
+              fingerprinting to isolate new regressions, and exports SARIF 2.1.0,
+              CycloneDX 1.5 SBOM, OpenVEX v0.2.0, and Markdown fix briefs.
+            </div>
+          </div>
+        </RevealSection>
+      </section>
+    </div>
+  );
+}
+
+function PresetBtn({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="px-2 py-0.5 rounded border border-zinc-800 bg-zinc-900/60 hover:border-red-500/50 text-zinc-400 hover:text-red-200 transition-colors"
+    >
+      {label}
+    </button>
   );
 }
 
@@ -743,7 +941,7 @@ function SelectGroup({
   onChange: (value: string) => void;
 }) {
   return (
-    <label className="inline-flex items-center gap-1.5 rounded border border-zinc-800 bg-zinc-950/60 px-2 py-1 text-[11px] text-zinc-400">
+    <label className="inline-flex items-center gap-1.5 rounded border border-zinc-800 bg-zinc-950/70 px-2 py-1 text-[11px] text-zinc-400">
       <span className="uppercase tracking-wider text-zinc-500">{label}</span>
       <select
         value={value}

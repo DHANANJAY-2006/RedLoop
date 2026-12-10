@@ -21,7 +21,12 @@ export default function Home() {
   return (
     <main className="flex flex-col">
       {/* First screen — header nav + active workspace */}
-      <section className="md:h-screen flex flex-col px-4 md:px-6 pt-5 md:pt-6 pb-3 md:pb-4 mx-auto w-full max-w-7xl">
+      <section
+        className={[
+          "flex flex-col px-4 md:px-6 pt-5 md:pt-6 pb-3 md:pb-4 mx-auto w-full max-w-7xl",
+          activeTab === "arena" ? "md:h-screen" : "min-h-screen",
+        ].join(" ")}
+      >
         <header className="flex-shrink-0 mb-3 md:mb-4">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <span className="inline-flex items-baseline gap-1.5 text-xs uppercase tracking-[0.22em] font-semibold">
