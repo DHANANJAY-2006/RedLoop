@@ -29,43 +29,39 @@ export default function Home() {
           activeView === "arena" ? "md:h-screen" : "min-h-screen",
         ].join(" ")}
       >
-        <header className="flex-shrink-0 mb-3 md:mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <button
-                onClick={() => setActiveView("home")}
-                className="inline-flex items-baseline gap-1.5 text-xs uppercase tracking-[0.22em] font-semibold hover:opacity-90 transition-opacity"
-              >
-                <span className="pl-logo">RedLoop</span>
-                <span className="pl-logo-dot inline-block h-1.5 w-1.5 rounded-full bg-red-500 self-center" />
-              </button>
+        {activeView !== "home" && (
+          <header className="flex-shrink-0 mb-3 md:mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <button
+                  onClick={() => setActiveView("home")}
+                  className="inline-flex items-baseline gap-1.5 text-xs uppercase tracking-[0.22em] font-semibold hover:opacity-90 transition-opacity"
+                >
+                  <span className="pl-logo">RedLoop</span>
+                  <span className="pl-logo-dot inline-block h-1.5 w-1.5 rounded-full bg-red-500 self-center" />
+                </button>
 
-              {activeView !== "home" && (
-                <>
-                  <span className="text-zinc-700">/</span>
-                  <span className="text-xs font-mono text-zinc-300">
-                    {VIEW_LABELS[activeView]}
-                  </span>
-                </>
-              )}
-            </div>
+                <span className="text-zinc-700">/</span>
+                <span className="text-xs font-mono text-zinc-300">
+                  {VIEW_LABELS[activeView]}
+                </span>
+              </div>
 
-            {activeView !== "home" && (
               <button
                 onClick={() => setActiveView("home")}
                 className="px-3 py-1 rounded-full border border-zinc-800 bg-zinc-950/70 hover:border-red-500/60 hover:text-red-200 text-[11px] font-mono text-zinc-400 transition-colors"
               >
                 ← Overview
               </button>
-            )}
-          </div>
+            </div>
 
-          {activeView === "arena" && campaignStarted && (
-            <p className="mt-1 text-xs md:text-sm text-zinc-500 pl-fade-rise">
-              A Red AI agent attacks. A Blue AI agent writes the detection rule. We grade it. Live.
-            </p>
-          )}
-        </header>
+            {activeView === "arena" && campaignStarted && (
+              <p className="mt-1 text-xs md:text-sm text-zinc-500 pl-fade-rise">
+                A Red AI agent attacks. A Blue AI agent writes the detection rule. We grade it. Live.
+              </p>
+            )}
+          </header>
+        )}
 
         <div className="flex-1 min-h-0">
           {activeView === "home" && (

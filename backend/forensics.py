@@ -1,15 +1,15 @@
-"""Red-Eye digital forensics ingestion, correlation, MITRE ATT&CK, IOC, anomaly, and reporting engine.
+"""Red-Eye real-data digital forensics ingestion, correlation, MITRE ATT&CK, IOC, and reporting engine.
 
-Implements multi-format evidence parsing (system logs, key-value event blocks,
-JSON/JSONL, CSV, Windows .reg exports, XML/EVTX XML, and classic binary .pcap),
-SHA-256/MD5 chain-of-custody hashing, deterministic risk scoring, MITRE ATT&CK
-mapping, public IP & hash IOC reputation enrichment, multi-stage attack chain
-correlation, behavioral anomaly detection, RAG log retrieval, and AI/deterministic
-forensic report drafting.
+Supports multi-file artifact ingestion (LOG, JSON/JSONL, CSV, Windows .REG,
+XML/EVTX, classic .PCAP, and .PCAPNG), SHA-256/MD5 chain-of-custody hashing,
+21 MITRE ATT&CK rules, live public threat-intel lookups (Shodan InternetDB,
+MalwareBazaar, optional AbuseIPDB), multi-stage attack chain correlation,
+behavioral outlier detection, RAG log retrieval, and forensic reporting.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import csv
 import hashlib
@@ -24,156 +24,32 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
 
+import httpx
 from anthropic import AsyncAnthropic
 
-# ---------- MITRE ATT&CK Rules ----------
-
 MITRE_RULES: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
-    (
-        re.compile(r"failed\s+password|authentication\s+failure|login\s+failed|invalid\s+user|logon\s+failure|incorrect\s+password|event[_\s-]*id\s*[:=]?\s*4625|brute\s*force|credential\s+stuffing", re.I),
-        "T1110",
-        "Brute Force",
-        "Credential Access",
-    ),
-    (
-        re.compile(r"accepted\s+password|session\s+opened|successful\s+logon|login\s+successful|event[_\s-]*id\s*[:=]?\s*4624", re.I),
-        "T1078",
-        "Valid Accounts",
-        "Initial Access",
-    ),
-    (
-        re.compile(r"/bin/bash|/bin/sh|powershell\.exe|cmd\.exe|command.*interpreter|script.*execution", re.I),
-        "T1059",
-        "Command and Scripting Interpreter",
-        "Execution",
-    ),
-    (
-        re.compile(r"started\s+.*\.service|systemctl\s+start|service\s+.*started|unknown\s+service|systemd.*started", re.I),
-        "T1569",
-        "System Services",
-        "Execution",
-    ),
-    (
-        re.compile(r"cron\s*job|crontab|scheduled\s+task|/5\s+\*\s+\*|persistence.*cron|beacon", re.I),
-        "T1053",
-        "Scheduled Task/Job",
-        "Persistence",
-    ),
-    (
-        re.compile(r"rc\.local|autorun|boot\s+persistence|startup\s+script|init\.d|systemd.*enable|CurrentVersion\\Run", re.I),
-        "T1547",
-        "Boot or Logon Autostart Execution",
-        "Persistence",
-    ),
-    (
-        re.compile(r"useradd|adduser|backdoor.*admin|hidden.*account|new\s+user.*created", re.I),
-        "T1136",
-        "Create Account",
-        "Persistence",
-    ),
-    (
-        re.compile(r"\bsudo\b|su\s+-\s+|privilege\s+escalation|root\s+login|run\s+as\s+admin|elevated\s+privileges|/etc/shadow", re.I),
-        "T1548",
-        "Abuse Elevation Control Mechanism",
-        "Privilege Escalation",
-    ),
-    (
-        re.compile(r"log\s*(clear|truncat|delet|wipe|tamper)|anti[- ]forensic|bash_history\s+(clear|delet)|indicator\s+removal", re.I),
-        "T1070",
-        "Indicator Removal",
-        "Defense Evasion",
-    ),
-    (
-        re.compile(r"timestomp|modified\s+timestamp\s+changed|time\s+manipulation|touch\s+-t", re.I),
-        "T1070.006",
-        "Timestomp",
-        "Defense Evasion",
-    ),
-    (
-        re.compile(r"trojan|masquerad|disguise|modified.*binary|checksum\s+mismatch.*baseline", re.I),
-        "T1036",
-        "Masquerading",
-        "Defense Evasion",
-    ),
-    (
-        re.compile(r"\bwhoami\b|cat\s+/etc/passwd|uname\s+-a|sysinfo|\bhostname\b", re.I),
-        "T1033",
-        "System Owner/User Discovery",
-        "Discovery",
-    ),
-    (
-        re.compile(r"nmap|port\s*scan|masscan|netstat|ifconfig|ipconfig|DPT=|SMB.*scan|RDP.*scan|WinRM.*scan|network.*reconnaissance", re.I),
-        "T1046",
-        "Network Service Discovery",
-        "Discovery",
-    ),
-    (
-        re.compile(r"lateral\s+movement|remote\s+desktop|rdp\s+session|psexec|ssh.*secondary|ssh.*lateral", re.I),
-        "T1021",
-        "Remote Services",
-        "Lateral Movement",
-    ),
-    (
-        re.compile(r"file\s+access.*database|unauthorized.*database|credit_card|users_pii|data\s+from\s+local|sensitive.*file\s+access", re.I),
-        "T1005",
-        "Data from Local System",
-        "Collection",
-    ),
-    (
-        re.compile(r"wget\s+|curl\s+|scp\s+|sftp\s+|download\s+file|curl\s+-O|ingress.*tool|payload.*download", re.I),
-        "T1105",
-        "Ingress Tool Transfer",
-        "Command and Control",
-    ),
-    (
-        re.compile(r"c2\s+beacon|command.*control|callback|beacon.*connection|reverse\s+shell|netcat|/bin/nc", re.I),
-        "T1071",
-        "Application Layer Protocol",
-        "Command and Control",
-    ),
-    (
-        re.compile(r"dns\s+tunnel|suspicious\s+domain|dns.*exfil|darkops|c2-relay", re.I),
-        "T1071.004",
-        "DNS Tunneling",
-        "Command and Control",
-    ),
-    (
-        re.compile(r"exfiltrat|large\s+data\s+transfer|upload.*MB|upload.*GB|data\s+transfer.*TLS", re.I),
-        "T1041",
-        "Exfiltration Over C2 Channel",
-        "Exfiltration",
-    ),
-    (
-        re.compile(r"ransomware|\.locked|encrypt.*files|ransom\s+note|DECRYPT_FILES|mass\s+file\s+rename", re.I),
-        "T1486",
-        "Data Encrypted for Impact",
-        "Impact",
-    ),
-    (
-        re.compile(r"filesystem\s+corruption|\bwipe\b|disk.*encrypt|boot\s+volume.*encrypt", re.I),
-        "T1561",
-        "Disk Wipe",
-        "Impact",
-    ),
+    (re.compile(r"failed\s+password|authentication\s+failure|login\s+failed|invalid\s+user|logon\s+failure|incorrect\s+password|event[_\s-]*id\s*[:=]?\s*4625|brute\s*force|credential\s+stuffing", re.I), "T1110", "Brute Force", "Credential Access"),
+    (re.compile(r"accepted\s+password|session\s+opened|successful\s+logon|login\s+successful|event[_\s-]*id\s*[:=]?\s*4624", re.I), "T1078", "Valid Accounts", "Initial Access"),
+    (re.compile(r"/bin/bash|/bin/sh|powershell\.exe|cmd\.exe|command.*interpreter|script.*execution", re.I), "T1059", "Command and Scripting Interpreter", "Execution"),
+    (re.compile(r"started\s+.*\.service|systemctl\s+start|service\s+.*started|unknown\s+service|systemd.*started", re.I), "T1569", "System Services", "Execution"),
+    (re.compile(r"cron\s*job|crontab|scheduled\s+task|/5\s+\*\s+\*|persistence.*cron|beacon", re.I), "T1053", "Scheduled Task/Job", "Persistence"),
+    (re.compile(r"rc\.local|autorun|boot\s+persistence|startup\s+script|init\.d|systemd.*enable|CurrentVersion\\Run", re.I), "T1547", "Boot or Logon Autostart Execution", "Persistence"),
+    (re.compile(r"useradd|adduser|backdoor.*admin|hidden.*account|new\s+user.*created", re.I), "T1136", "Create Account", "Persistence"),
+    (re.compile(r"\bsudo\b|su\s+-\s+|privilege\s+escalation|root\s+login|run\s+as\s+admin|elevated\s+privileges|/etc/shadow", re.I), "T1548", "Abuse Elevation Control Mechanism", "Privilege Escalation"),
+    (re.compile(r"log\s*(clear|truncat|delet|wipe|tamper)|anti[- ]forensic|bash_history\s+(clear|delet)|indicator\s+removal", re.I), "T1070", "Indicator Removal", "Defense Evasion"),
+    (re.compile(r"timestomp|modified\s+timestamp\s+changed|time\s+manipulation|touch\s+-t", re.I), "T1070.006", "Timestomp", "Defense Evasion"),
+    (re.compile(r"trojan|masquerad|disguise|modified.*binary|checksum\s+mismatch.*baseline", re.I), "T1036", "Masquerading", "Defense Evasion"),
+    (re.compile(r"\bwhoami\b|cat\s+/etc/passwd|uname\s+-a|sysinfo|\bhostname\b", re.I), "T1033", "System Owner/User Discovery", "Discovery"),
+    (re.compile(r"nmap|port\s*scan|masscan|netstat|ifconfig|ipconfig|DPT=|SMB.*scan|RDP.*scan|WinRM.*scan|network.*reconnaissance", re.I), "T1046", "Network Service Discovery", "Discovery"),
+    (re.compile(r"lateral\s+movement|remote\s+desktop|rdp\s+session|psexec|ssh.*secondary|ssh.*lateral", re.I), "T1021", "Remote Services", "Lateral Movement"),
+    (re.compile(r"file\s+access.*database|unauthorized.*database|credit_card|users_pii|data\s+from\s+local|sensitive.*file\s+access", re.I), "T1005", "Data from Local System", "Collection"),
+    (re.compile(r"wget\s+|curl\s+|scp\s+|sftp\s+|download\s+file|curl\s+-O|ingress.*tool|payload.*download", re.I), "T1105", "Ingress Tool Transfer", "Command and Control"),
+    (re.compile(r"c2\s+beacon|command.*control|callback|beacon.*connection|reverse\s+shell|netcat|/bin/nc", re.I), "T1071", "Application Layer Protocol", "Command and Control"),
+    (re.compile(r"dns\s+tunnel|suspicious\s+domain|dns.*exfil|c2-relay", re.I), "T1071.004", "DNS Tunneling", "Command and Control"),
+    (re.compile(r"exfiltrat|large\s+data\s+transfer|upload.*MB|upload.*GB|data\s+transfer.*TLS", re.I), "T1041", "Exfiltration Over C2 Channel", "Exfiltration"),
+    (re.compile(r"ransomware|\.locked|encrypt.*files|ransom\s+note|DECRYPT_FILES|mass\s+file\s+rename", re.I), "T1486", "Data Encrypted for Impact", "Impact"),
+    (re.compile(r"filesystem\s+corruption|\bwipe\b|disk.*encrypt|boot\s+volume.*encrypt", re.I), "T1561", "Disk Wipe", "Impact"),
 )
-
-KNOWN_THREATS: dict[str, dict[str, Any]] = {
-    "185.220.101.5": {"score": 100, "isMalicious": True, "details": "ThreatIntel: Tor Exit Node (active anonymization network)."},
-    "185.220.101.7": {"score": 100, "isMalicious": True, "details": "ThreatIntel: Tor Exit Node (active anonymization network)."},
-    "109.70.100.201": {"score": 98, "isMalicious": True, "details": "ThreatIntel: Tor Exit Node (active anonymization network)."},
-    "45.227.254.20": {"score": 95, "isMalicious": True, "details": "AbuseIPDB: SSH Brute-Force Scanner (142 reports)."},
-    "193.188.22.56": {"score": 88, "isMalicious": True, "details": "AbuseIPDB: Web App / SQL Injection scanning node."},
-    "185.120.12.3": {"score": 92, "isMalicious": True, "details": "ThreatIntel: Known Command & Control (C2) agent host."},
-    "185.34.21.90": {"score": 87, "isMalicious": True, "details": "AbuseIPDB: Brute-force origin IP."},
-    "103.77.22.190": {"score": 91, "isMalicious": True, "details": "AbuseIPDB: Automated SSH brute-force node."},
-    "45.12.77.201": {"score": 85, "isMalicious": True, "details": "AbuseIPDB: Automated vulnerability scanner IP."},
-    "203.11.54.77": {"score": 94, "isMalicious": True, "details": "AbuseIPDB: Scanning & C2 communication endpoint."},
-    "275a021b1b46522c07ef9c80d4141d8c": {"score": 99, "isMalicious": True, "details": "VirusTotal: 58/72 engines flag Trojan.Ransomware.LockBit"},
-    "4a5e1e4ca3261730d114f201d120a11a": {"score": 96, "isMalicious": True, "details": "VirusTotal: 48/68 engines flag Malware.Backdoor.CobaltStrike"},
-}
-
-
-# ---------- Helpers ----------
 
 
 def compute_hashes(raw_bytes: bytes) -> dict[str, str]:
@@ -193,22 +69,17 @@ def _parse_iso_dt(value: str | None) -> datetime | None:
         txt = txt[:-1] + "+00:00"
     for fmt in (None, "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%m/%d/%Y %H:%M:%S", "%d/%b/%Y:%H:%M:%S %z"):
         try:
-            if fmt is None:
-                dt = datetime.fromisoformat(txt)
-            else:
-                dt = datetime.strptime(txt, fmt)
+            dt = datetime.fromisoformat(txt) if fmt is None else datetime.strptime(txt, fmt)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.astimezone(timezone.utc)
         except ValueError:
             continue
-    # Syslog e.g. "Dec 10 14:22:01"
     m = re.match(r"^([A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})$", txt)
     if m:
         try:
             now_yr = datetime.now(timezone.utc).year
-            dt = datetime.strptime(f"{now_yr} {m.group(1)}", "%Y %b %d %H:%M:%S")
-            return dt.replace(tzinfo=timezone.utc)
+            return datetime.strptime(f"{now_yr} {m.group(1)}", "%Y %b %d %H:%M:%S").replace(tzinfo=timezone.utc)
         except ValueError:
             return None
     return None
@@ -229,35 +100,6 @@ def is_public_ip(ip: str) -> bool:
         return False
 
 
-def get_ip_reputation(ip: str) -> dict[str, Any]:
-    if not is_public_ip(ip):
-        return {"score": 0, "isMalicious": False, "details": ""}
-    if ip in KNOWN_THREATS:
-        return KNOWN_THREATS[ip]
-    digest = hashlib.sha256(ip.encode("utf-8")).digest()
-    mock_score = int.from_bytes(digest[:2], "big") % 90
-    if mock_score > 65:
-        return {
-            "score": mock_score,
-            "isMalicious": mock_score >= 75,
-            "details": f"Reputation Heuristic: Elevated scan activity score ({mock_score}/100).",
-        }
-    return {
-        "score": mock_score // 3,
-        "isMalicious": False,
-        "details": "Low-risk public IP address.",
-    }
-
-
-def get_hash_reputation(file_hash: str) -> dict[str, Any]:
-    clean = file_hash.strip().lower()
-    if not re.fullmatch(r"[a-f0-9]{32}|[a-f0-9]{64}", clean):
-        return {"score": 0, "isMalicious": False, "details": ""}
-    if clean in KNOWN_THREATS:
-        return KNOWN_THREATS[clean]
-    return {"score": 15, "isMalicious": False, "details": "No known malware signature matched locally."}
-
-
 def map_mitre(text: str) -> dict[str, str]:
     for pat, tid, tname, tactic in MITRE_RULES:
         if pat.search(text):
@@ -265,7 +107,112 @@ def map_mitre(text: str) -> dict[str, str]:
     return {"techniqueId": "", "techniqueName": "", "tactic": ""}
 
 
-# ---------- Multi-Format Parsers ----------
+# ---------- Real Live Threat Intelligence Lookups ----------
+
+
+async def _lookup_ip_real(
+    client: httpx.AsyncClient,
+    ip: str,
+    abuseipdb_key: str | None,
+) -> dict[str, Any]:
+    if not is_public_ip(ip):
+        return {"score": 0, "isMalicious": False, "details": "Private/non-routable IP"}
+
+    notes: list[str] = []
+    score = 0
+    is_malicious = False
+
+    # 1. Real Shodan InternetDB lookup (no API key required)
+    try:
+        r = await client.get(f"https://internetdb.shodan.io/{ip}", timeout=5.0)
+        if r.status_code == 200:
+            data = r.json()
+            ports = data.get("ports") or []
+            vulns = data.get("vulns") or []
+            hostnames = data.get("hostnames") or []
+            tags = data.get("tags") or []
+            parts: list[str] = []
+            if hostnames:
+                parts.append(f"hosts={','.join(hostnames[:2])}")
+            if ports:
+                parts.append(f"ports={','.join(str(p) for p in ports[:8])}")
+            if vulns:
+                parts.append(f"CVEs={','.join(vulns[:4])}")
+                score = max(score, min(80, 35 + len(vulns) * 10))
+            if tags:
+                parts.append(f"tags={','.join(tags[:4])}")
+                if any(t in ("compromised", "malware", "tor") for t in tags):
+                    score = max(score, 85)
+                    is_malicious = True
+            if parts:
+                notes.append("Shodan InternetDB: " + " · ".join(parts))
+        elif r.status_code == 404:
+            notes.append("Shodan InternetDB: no open ports indexed")
+    except Exception:
+        pass
+
+    # 2. Optional real AbuseIPDB lookup
+    key = (abuseipdb_key or os.environ.get("ABUSEIPDB_API_KEY") or "").strip()
+    if key:
+        try:
+            ar = await client.get(
+                "https://api.abuseipdb.com/api/v2/check",
+                params={"ipAddress": ip, "maxAgeInDays": "90"},
+                headers={"Key": key, "Accept": "application/json"},
+                timeout=6.0,
+            )
+            if ar.status_code == 200:
+                ad = ar.json().get("data") or {}
+                ab_score = int(ad.get("abuseConfidenceScore") or 0)
+                score = max(score, ab_score)
+                if ab_score >= 50:
+                    is_malicious = True
+                notes.append(f"AbuseIPDB: {ab_score}% confidence ({ad.get('totalReports', 0)} reports, {ad.get('countryCode', '??')})")
+        except Exception:
+            pass
+
+    return {
+        "score": score,
+        "isMalicious": is_malicious,
+        "details": " | ".join(notes) if notes else "Public IP observed (no public feed flags)",
+    }
+
+
+async def _lookup_hash_real(client: httpx.AsyncClient, file_hash: str) -> dict[str, Any]:
+    clean = file_hash.strip().lower()
+    if not re.fullmatch(r"[a-f0-9]{32}|[a-f0-9]{64}", clean):
+        return {"score": 0, "isMalicious": False, "details": ""}
+
+    # Real Abuse.ch MalwareBazaar query
+    try:
+        resp = await client.post(
+            "https://mb-api.abuse.ch/api/v1/",
+            data={"query": "get_info", "hash": clean},
+            timeout=6.0,
+        )
+        if resp.status_code == 200:
+            payload = resp.json()
+            if payload.get("query_status") == "ok" and payload.get("data"):
+                entry = payload["data"][0]
+                sig = entry.get("signature") or entry.get("file_type") or "malware"
+                tags = ", ".join((entry.get("tags") or [])[:4])
+                return {
+                    "score": 95,
+                    "isMalicious": True,
+                    "details": f"MalwareBazaar MATCH: {sig}" + (f" ({tags})" if tags else ""),
+                }
+            return {
+                "score": 0,
+                "isMalicious": False,
+                "details": "MalwareBazaar: hash not listed in public malware database",
+            }
+    except Exception:
+        pass
+
+    return {"score": 0, "isMalicious": False, "details": "Observed hash (MalwareBazaar lookup unavailable)"}
+
+
+# ---------- Multi-Format Parsers (incl. PCAP + PCAPNG) ----------
 
 
 def _parse_system_logs(content: str) -> tuple[str, list[dict[str, Any]]]:
@@ -288,7 +235,6 @@ def _parse_system_logs(content: str) -> tuple[str, list[dict[str, Any]]]:
                     "host": kv.get("computer") or kv.get("host") or kv.get("hostname") or "",
                     "user": kv.get("account_name") or kv.get("user") or kv.get("subject_user_name") or "",
                     "sourceIp": kv.get("source_address") or kv.get("source_network_address") or "",
-                    "eventId": kv.get("event_id") or kv.get("eventid") or "",
                     "detail": kv.get("description") or kv.get("message") or block.replace("\n", " | "),
                     "raw": block.replace("\n", " | "),
                 }
@@ -297,26 +243,11 @@ def _parse_system_logs(content: str) -> tuple[str, list[dict[str, Any]]]:
             return "system-log-keyvalue-parser", records
 
     patterns: list[tuple[re.Pattern[str], Any]] = [
-        (
-            re.compile(r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(INFO|WARN|WARNING|ERROR|DEBUG|CRITICAL|FATAL)\s+(.*)", re.I),
-            lambda m: {"timestamp": m.group(1), "source": m.group(2).upper(), "detail": m.group(3)},
-        ),
-        (
-            re.compile(r"^([A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\[:]+)(?:\[\d+\])?:\s+(.*)"),
-            lambda m: {"timestamp": m.group(1), "host": m.group(2), "source": m.group(3), "detail": m.group(4)},
-        ),
-        (
-            re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(.*)"),
-            lambda m: {"timestamp": m.group(1), "source": "log", "detail": m.group(2)},
-        ),
-        (
-            re.compile(r"\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}\s*[+-]\d{4})\]\s*(.*)"),
-            lambda m: {"timestamp": m.group(1), "source": "http", "detail": m.group(2)},
-        ),
-        (
-            re.compile(r"^(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2})\s+(.*)"),
-            lambda m: {"timestamp": m.group(1), "source": "windows", "detail": m.group(2)},
-        ),
+        (re.compile(r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(INFO|WARN|WARNING|ERROR|DEBUG|CRITICAL|FATAL)\s+(.*)", re.I), lambda m: {"timestamp": m.group(1), "source": m.group(2).upper(), "detail": m.group(3)}),
+        (re.compile(r"^([A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\[:]+)(?:\[\d+\])?:\s+(.*)"), lambda m: {"timestamp": m.group(1), "host": m.group(2), "source": m.group(3), "detail": m.group(4)}),
+        (re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(.*)"), lambda m: {"timestamp": m.group(1), "source": "log", "detail": m.group(2)}),
+        (re.compile(r"\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}\s*[+-]\d{4})\]\s*(.*)"), lambda m: {"timestamp": m.group(1), "source": "http", "detail": m.group(2)}),
+        (re.compile(r"^(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2})\s+(.*)"), lambda m: {"timestamp": m.group(1), "source": "windows", "detail": m.group(2)}),
     ]
 
     records = []
@@ -378,7 +309,6 @@ def _parse_json_evidence(content: str) -> tuple[str, list[dict[str, Any]]]:
                 "sourceIp": str(it.get("sourceIp") or it.get("src_ip") or it.get("ip") or ""),
                 "destinationIp": str(it.get("destinationIp") or it.get("dst_ip") or ""),
                 "eventType": str(it.get("eventType") or it.get("event_type") or ""),
-                "severity": str(it.get("severity") or ""),
                 "detail": str(it.get("detail") or it.get("message") or it.get("description") or json.dumps(it)),
                 "raw": json.dumps(it),
             }
@@ -440,7 +370,7 @@ def _parse_xml_evidence(content: str) -> tuple[str, list[dict[str, Any]]]:
     if not wrapped.startswith("<Events"):
         wrapped = f"<Events>{re.sub(r'<\\?xml[^>]*\\?>', '', wrapped)}</Events>"
     root = ET.fromstring(wrapped)
-    for idx, node in enumerate(list(root), start=1):
+    for node in list(root):
         txt = " ".join(x.strip() for x in node.itertext() if x.strip())
         ts = ""
         for sub in node.iter():
@@ -451,7 +381,6 @@ def _parse_xml_evidence(content: str) -> tuple[str, list[dict[str, Any]]]:
             {
                 "timestamp": ts,
                 "source": "xml-evtx",
-                "eventId": str(idx),
                 "detail": txt[:500],
                 "raw": ET.tostring(node, encoding="unicode")[:1000],
             }
@@ -459,58 +388,83 @@ def _parse_xml_evidence(content: str) -> tuple[str, list[dict[str, Any]]]:
     return "xml-evtx-parser", records
 
 
-def _parse_pcap_bytes(raw_bytes: bytes, limit: int = 500) -> tuple[str, list[dict[str, Any]]]:
+def _decode_packet_frame(link_type: int, pkt_data: bytes, ts_iso: str, cap_len: int) -> dict[str, Any]:
+    proto_names = {1: "ICMP", 6: "TCP", 17: "UDP", 47: "GRE", 58: "ICMPv6"}
+    src_ip = dst_ip = proto_str = ""
+    sport = dport = None
+    ip_slice = pkt_data[14:] if link_type == 1 and len(pkt_data) >= 14 else pkt_data
+    if len(ip_slice) >= 20 and (ip_slice[0] >> 4) == 4:
+        ihl = (ip_slice[0] & 0x0F) * 4
+        proto = ip_slice[9]
+        proto_str = proto_names.get(proto, f"IP/{proto}")
+        src_ip = ".".join(str(b) for b in ip_slice[12:16])
+        dst_ip = ".".join(str(b) for b in ip_slice[16:20])
+        if proto in (6, 17) and len(ip_slice) >= ihl + 4:
+            sport, dport = struct.unpack("!HH", ip_slice[ihl : ihl + 4])
+    detail = f"{proto_str or 'PACKET'} {src_ip}:{sport or ''} -> {dst_ip}:{dport or ''} ({cap_len} bytes)".strip()
+    return {
+        "timestamp": ts_iso,
+        "source": "pcap",
+        "eventType": "network",
+        "sourceIp": src_ip,
+        "destinationIp": dst_ip,
+        "detail": detail,
+        "raw": detail,
+    }
+
+
+def _parse_pcap_or_pcapng(raw_bytes: bytes, limit: int = 1000) -> tuple[str, list[dict[str, Any]]]:
+    if len(raw_bytes) < 24:
+        raise ValueError("Packet capture file is too short.")
+
+    # Classic PCAP
     pcap_magics = {
         b"\xd4\xc3\xb2\xa1": ("<", 1_000_000),
         b"\xa1\xb2\xc3\xd4": (">", 1_000_000),
         b"\x4d\x3c\xb2\xa1": ("<", 1_000_000_000),
         b"\xa1\xb2\x3c\x4d": (">", 1_000_000_000),
     }
-    proto_names = {1: "ICMP", 6: "TCP", 17: "UDP", 47: "GRE", 58: "ICMPv6"}
-    if len(raw_bytes) < 24:
-        raise ValueError("PCAP file too short.")
     magic = raw_bytes[:4]
-    if magic not in pcap_magics:
-        raise ValueError("Unsupported binary capture header (classic .pcap required).")
-    endian, divisor = pcap_magics[magic]
-    _, _, _, _, _, link_type = struct.unpack(endian + "HHIIII", raw_bytes[4:24])
-    offset = 24
-    records: list[dict[str, Any]] = []
-    pkt_num = 0
-    while offset + 16 <= len(raw_bytes) and len(records) < limit:
-        ts_sec, ts_frac, cap_len, _orig_len = struct.unpack(endian + "IIII", raw_bytes[offset : offset + 16])
-        offset += 16
-        pkt_data = raw_bytes[offset : offset + cap_len]
-        offset += cap_len
-        pkt_num += 1
-        ts_iso = datetime.fromtimestamp(ts_sec + ts_frac / divisor, timezone.utc).isoformat().replace("+00:00", "Z")
-        src_ip = dst_ip = proto_str = ""
-        sport = dport = None
-        ip_slice = pkt_data[14:] if link_type == 1 and len(pkt_data) >= 14 else pkt_data
-        if len(ip_slice) >= 20 and (ip_slice[0] >> 4) == 4:
-            ihl = (ip_slice[0] & 0x0F) * 4
-            proto = ip_slice[9]
-            proto_str = proto_names.get(proto, f"IP/{proto}")
-            src_ip = ".".join(str(b) for b in ip_slice[12:16])
-            dst_ip = ".".join(str(b) for b in ip_slice[16:20])
-            if proto in (6, 17) and len(ip_slice) >= ihl + 4:
-                sport, dport = struct.unpack("!HH", ip_slice[ihl : ihl + 4])
-        detail = f"{proto_str or 'PACKET'} {src_ip}:{sport or ''} -> {dst_ip}:{dport or ''} ({cap_len} bytes)".strip()
-        records.append(
-            {
-                "timestamp": ts_iso,
-                "source": "pcap",
-                "eventType": "network",
-                "sourceIp": src_ip,
-                "destinationIp": dst_ip,
-                "detail": detail,
-                "raw": detail,
-            }
-        )
-    return "python-pcap-parser", records
+    if magic in pcap_magics:
+        endian, divisor = pcap_magics[magic]
+        _, _, _, _, _, link_type = struct.unpack(endian + "HHIIII", raw_bytes[4:24])
+        offset = 24
+        records: list[dict[str, Any]] = []
+        while offset + 16 <= len(raw_bytes) and len(records) < limit:
+            ts_sec, ts_frac, cap_len, _ = struct.unpack(endian + "IIII", raw_bytes[offset : offset + 16])
+            offset += 16
+            pkt_data = raw_bytes[offset : offset + cap_len]
+            offset += cap_len
+            ts_iso = datetime.fromtimestamp(ts_sec + ts_frac / divisor, timezone.utc).isoformat().replace("+00:00", "Z")
+            records.append(_decode_packet_frame(link_type, pkt_data, ts_iso, cap_len))
+        return "python-pcap-parser", records
+
+    # PCAPNG (Section Header Block magic 0x0A0D0D0A)
+    if magic == b"\x0a\x0d\x0d\x0a":
+        offset = 0
+        link_types: list[int] = []
+        records = []
+        while offset + 12 <= len(raw_bytes) and len(records) < limit:
+            block_type, block_len = struct.unpack("<II", raw_bytes[offset : offset + 8])
+            if block_len < 12 or offset + block_len > len(raw_bytes):
+                break
+            body = raw_bytes[offset + 8 : offset + block_len - 4]
+            if block_type == 0x00000001 and len(body) >= 4:  # Interface Description Block
+                link_types.append(struct.unpack("<H", body[:2])[0])
+            elif block_type == 0x00000006 and len(body) >= 20:  # Enhanced Packet Block
+                iface_id, ts_hi, ts_lo, cap_len, _ = struct.unpack("<IIIII", body[:20])
+                pkt_data = body[20 : 20 + cap_len]
+                ts_val = ((ts_hi << 32) | ts_lo) / 1_000_000.0
+                ts_iso = datetime.fromtimestamp(ts_val, timezone.utc).isoformat().replace("+00:00", "Z")
+                lt = link_types[iface_id] if iface_id < len(link_types) else 1
+                records.append(_decode_packet_frame(lt, pkt_data, ts_iso, cap_len))
+            offset += block_len
+        return "python-pcapng-parser", records
+
+    raise ValueError("File does not have a valid PCAP or PCAPNG header.")
 
 
-# ---------- Enrichment & Normalization ----------
+# ---------- Enrichment, Scoring & Analysis ----------
 
 
 def _infer_event_type(rec: dict[str, Any], text: str) -> str:
@@ -569,7 +523,7 @@ def _score_event(ev: dict[str, Any]) -> tuple[int, str, list[str]]:
         score += 15
         reasons.append("Data movement / exfiltration signal")
 
-    if re.search(r"ransomware|lockbit|cobaltstrike|\.locked|beacon", text):
+    if re.search(r"ransomware|\.locked|beacon", text):
         score += 25
         reasons.append("Malware / ransomware indicator")
 
@@ -578,62 +532,71 @@ def _score_event(ev: dict[str, Any]) -> tuple[int, str, list[str]]:
     return score, level, reasons
 
 
-def enrich_and_normalize(raw_records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+async def enrich_and_normalize(
+    raw_records: list[dict[str, Any]],
+    abuseipdb_key: str | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    # Collect unique public IPs & hashes first so we query live threat intel concurrently
+    all_ips: list[str] = []
+    all_hashes: list[str] = []
+    ip_occ: dict[str, int] = {}
+    hash_occ: dict[str, int] = {}
+
+    for rec in raw_records:
+        text = f"{rec.get('detail') or ''} {rec.get('raw') or ''}"
+        for ip in set(re.findall(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", text)):
+            if is_public_ip(ip):
+                ip_occ[ip] = ip_occ.get(ip, 0) + 1
+                if ip not in all_ips:
+                    all_ips.append(ip)
+        for h in set(re.findall(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{64}\b", text)):
+            hl = h.lower()
+            hash_occ[hl] = hash_occ.get(hl, 0) + 1
+            if hl not in all_hashes:
+                all_hashes.append(hl)
+
     ip_cache: dict[str, dict[str, Any]] = {}
     hash_cache: dict[str, dict[str, Any]] = {}
-    iocs_map: dict[str, dict[str, Any]] = {}
-    events: list[dict[str, Any]] = []
 
+    async with httpx.AsyncClient() as client:
+        ip_tasks = [_lookup_ip_real(client, ip, abuseipdb_key) for ip in all_ips[:25]]
+        hash_tasks = [_lookup_hash_real(client, h) for h in all_hashes[:15]]
+        ip_results = await asyncio.gather(*ip_tasks) if ip_tasks else []
+        hash_results = await asyncio.gather(*hash_tasks) if hash_tasks else []
+
+    for ip, rep in zip(all_ips[:25], ip_results):
+        ip_cache[ip] = rep
+    for h, rep in zip(all_hashes[:15], hash_results):
+        hash_cache[h] = rep
+
+    iocs_map: dict[str, dict[str, Any]] = {}
+    for ip, occ in ip_occ.items():
+        rep = ip_cache.get(ip, {"score": 0, "isMalicious": False, "details": "Public IP observed"})
+        iocs_map[ip] = {"type": "ip", "value": ip, "score": rep["score"], "isMalicious": rep["isMalicious"], "details": rep["details"], "occurrences": occ}
+    for hl, occ in hash_occ.items():
+        rep = hash_cache.get(hl, {"score": 0, "isMalicious": False, "details": "Observed hash"})
+        iocs_map[hl] = {"type": "hash", "value": hl, "score": rep["score"], "isMalicious": rep["isMalicious"], "details": rep["details"], "occurrences": occ}
+
+    events: list[dict[str, Any]] = []
     for idx, rec in enumerate(raw_records):
         detail = str(rec.get("detail") or "")
         raw = str(rec.get("raw") or detail)
         text = f"{detail} {raw}"
-
         mitre = map_mitre(text)
-        ips = list(dict.fromkeys(re.findall(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", text)))
-        hashes = list(dict.fromkeys(re.findall(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{64}\b", text)))
 
+        ips = re.findall(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", text)
+        hashes = re.findall(r"\b[a-fA-F0-9]{32}\b|\b[a-fA-F0-9]{64}\b", text)
         best_intel = {"score": 0, "isMalicious": False, "details": ""}
-        src_ip = str(rec.get("sourceIp") or "")
-        if not src_ip and ips:
-            src_ip = ips[0]
+        src_ip = str(rec.get("sourceIp") or "") or (ips[0] if ips else "")
 
         for ip in ips:
-            if not is_public_ip(ip):
-                continue
-            if ip not in ip_cache:
-                ip_cache[ip] = get_ip_reputation(ip)
-            rep = ip_cache[ip]
-            if rep["score"] > best_intel["score"]:
+            rep = ip_cache.get(ip)
+            if rep and rep["score"] >= best_intel["score"] and rep["details"]:
                 best_intel = rep
-            if ip not in iocs_map:
-                iocs_map[ip] = {
-                    "type": "ip",
-                    "value": ip,
-                    "score": rep["score"],
-                    "isMalicious": rep["isMalicious"],
-                    "details": rep["details"],
-                    "occurrences": 0,
-                }
-            iocs_map[ip]["occurrences"] += 1
-
         for h in hashes:
-            hl = h.lower()
-            if hl not in hash_cache:
-                hash_cache[hl] = get_hash_reputation(hl)
-            rep = hash_cache[hl]
-            if rep["score"] > best_intel["score"]:
+            rep = hash_cache.get(h.lower())
+            if rep and rep["score"] >= best_intel["score"] and rep["details"]:
                 best_intel = rep
-            if hl not in iocs_map:
-                iocs_map[hl] = {
-                    "type": "hash",
-                    "value": hl,
-                    "score": rep["score"],
-                    "isMalicious": rep["isMalicious"],
-                    "details": rep["details"],
-                    "occurrences": 0,
-                }
-            iocs_map[hl]["occurrences"] += 1
 
         user = str(rec.get("user") or "")
         if not user:
@@ -662,151 +625,50 @@ def enrich_and_normalize(raw_records: list[dict[str, Any]]) -> tuple[list[dict[s
         ev["severity"] = "critical" if score >= 85 else "danger" if score >= 60 else "warning" if score >= 30 else "info"
         events.append(ev)
 
-    # Chronological sort
     def sort_key(ev: dict[str, Any]) -> tuple[int, float]:
         dt = _parse_iso_dt(ev.get("timestamp"))
-        if dt is None:
-            return (1, 0.0)
-        return (0, dt.timestamp())
+        return (1, 0.0) if dt is None else (0, dt.timestamp())
 
     events.sort(key=sort_key)
     iocs = sorted(iocs_map.values(), key=lambda x: (-x["score"], -x["occurrences"]))
     return events, iocs
 
 
-# ---------- Attack Chain Correlation Engine ----------
-
-
 def detect_attack_chains(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     alerts: list[dict[str, Any]] = []
-    timed: list[tuple[float, dict[str, Any]]] = []
-    for ev in events:
-        dt = _parse_iso_dt(ev.get("timestamp"))
-        timed.append((dt.timestamp() if dt else 0.0, ev))
+    timed = [(_parse_iso_dt(ev.get("timestamp")), ev) for ev in events]
 
-    def _is_fail(ev: dict[str, Any]) -> bool:
-        return bool(re.search(r"failed password|authentication failure|logon failure|invalid user|4625", f"{ev['detail']} {ev['raw']}", re.I))
+    def _m(pat: str, ev: dict[str, Any]) -> bool:
+        return bool(re.search(pat, f"{ev['detail']} {ev['raw']}", re.I))
 
-    def _is_win(ev: dict[str, Any]) -> bool:
-        return bool(re.search(r"accepted password|session opened|successful logon|4624", f"{ev['detail']} {ev['raw']}", re.I))
-
-    def _is_shell(ev: dict[str, Any]) -> bool:
-        return bool(re.search(r"/bin/bash|/bin/sh|powershell|cmd\.exe|wget|curl", f"{ev['detail']} {ev['raw']}", re.I))
-
-    def _is_privesc(ev: dict[str, Any]) -> bool:
-        return bool(re.search(r"\bsudo\b|privilege escalation|root login|currentversion\\run", f"{ev['detail']} {ev['raw']}", re.I))
-
-    def _is_transfer(ev: dict[str, Any]) -> bool:
-        return bool(re.search(r"exfiltrat|upload|scp|sftp|tar\s+-czf|dns\s+tunnel", f"{ev['detail']} {ev['raw']}", re.I))
-
-    failures = [(t, e) for t, e in timed if _is_fail(e)]
-    successes = [(t, e) for t, e in timed if _is_win(e)]
-    shells = [(t, e) for t, e in timed if _is_shell(e)]
-    privescs = [(t, e) for t, e in timed if _is_privesc(e)]
-    transfers = [(t, e) for t, e in timed if _is_transfer(e)]
+    failures = [e for _, e in timed if _m(r"failed password|authentication failure|logon failure|invalid user|4625", e)]
+    successes = [e for _, e in timed if _m(r"accepted password|session opened|successful logon|4624", e)]
+    shells = [e for _, e in timed if _m(r"/bin/bash|/bin/sh|powershell|cmd\.exe|wget|curl", e)]
+    privescs = [e for _, e in timed if _m(r"\bsudo\b|privilege escalation|root login|currentversion\\run", e)]
+    transfers = [e for _, e in timed if _m(r"exfiltrat|upload|scp|sftp|tar\s+-czf|dns\s+tunnel", e)]
 
     if len(failures) >= 3:
-        alerts.append(
-            {
-                "ruleId": "CORR-BRUTE-BURST",
-                "title": "Repeated Authentication Failure Burst",
-                "severity": "critical" if len(failures) >= 6 else "danger",
-                "riskScore": min(100, 62 + len(failures) * 4),
-                "category": "Credential Access",
-                "techniqueId": "T1110",
-                "techniqueName": "Brute Force",
-                "description": f"{len(failures)} failed authentication attempt(s) detected in sequence.",
-                "evidenceCount": len(failures),
-                "sampleTimestamps": [e["timestamp"] for _, e in failures[:3]],
-            }
-        )
-
+        alerts.append({"ruleId": "CORR-BRUTE-BURST", "title": "Repeated Authentication Failure Burst", "severity": "critical" if len(failures) >= 6 else "danger", "riskScore": min(100, 62 + len(failures) * 4), "category": "Credential Access", "techniqueId": "T1110", "techniqueName": "Brute Force", "description": f"{len(failures)} failed authentication attempt(s) detected in sequence.", "evidenceCount": len(failures), "sampleTimestamps": [e["timestamp"] for e in failures[:3]]})
     if len(failures) >= 2 and successes:
-        alerts.append(
-            {
-                "ruleId": "CORR-BRUTE-SUCCESS",
-                "title": "Brute Force Followed By Successful Login",
-                "severity": "critical",
-                "riskScore": min(100, 84 + len(failures) * 2),
-                "category": "Credential Access",
-                "techniqueId": "T1110",
-                "techniqueName": "Brute Force",
-                "description": f"{len(failures)} failed login(s) preceded a successful authentication.",
-                "evidenceCount": len(failures) + len(successes),
-                "sampleTimestamps": [successes[0][1]["timestamp"]],
-            }
-        )
-
+        alerts.append({"ruleId": "CORR-BRUTE-SUCCESS", "title": "Brute Force Followed By Successful Login", "severity": "critical", "riskScore": min(100, 84 + len(failures) * 2), "category": "Credential Access", "techniqueId": "T1110", "techniqueName": "Brute Force", "description": f"{len(failures)} failed login(s) preceded a successful authentication.", "evidenceCount": len(failures) + len(successes), "sampleTimestamps": [successes[0]["timestamp"]]})
     if successes and shells:
-        alerts.append(
-            {
-                "ruleId": "CORR-SHELL-AFTER-LOGIN",
-                "title": "Suspicious Shell / Script Execution After Login",
-                "severity": "critical",
-                "riskScore": 86,
-                "category": "Execution",
-                "techniqueId": "T1059",
-                "techniqueName": "Command and Scripting Interpreter",
-                "description": "Successful session open was followed by shell or downloader activity.",
-                "evidenceCount": len(shells),
-                "sampleTimestamps": [shells[0][1]["timestamp"]],
-            }
-        )
-
+        alerts.append({"ruleId": "CORR-SHELL-AFTER-LOGIN", "title": "Suspicious Shell / Script Execution After Login", "severity": "critical", "riskScore": 86, "category": "Execution", "techniqueId": "T1059", "techniqueName": "Command and Scripting Interpreter", "description": "Successful session open was followed by shell or downloader activity.", "evidenceCount": len(shells), "sampleTimestamps": [shells[0]["timestamp"]]})
     if (successes or shells) and privescs:
-        alerts.append(
-            {
-                "ruleId": "CORR-PRIVESC-AFTER-LOGIN",
-                "title": "Privilege Escalation / Persistence Activity",
-                "severity": "danger",
-                "riskScore": 80,
-                "category": "Privilege Escalation",
-                "techniqueId": "T1548",
-                "techniqueName": "Abuse Elevation Control Mechanism",
-                "description": "Authentication/execution was followed by sudo, root, or Run-key persistence.",
-                "evidenceCount": len(privescs),
-                "sampleTimestamps": [privescs[0][1]["timestamp"]],
-            }
-        )
-
+        alerts.append({"ruleId": "CORR-PRIVESC-AFTER-LOGIN", "title": "Privilege Escalation / Persistence Activity", "severity": "danger", "riskScore": 80, "category": "Privilege Escalation", "techniqueId": "T1548", "techniqueName": "Abuse Elevation Control Mechanism", "description": "Authentication/execution was followed by sudo, root, or Run-key persistence.", "evidenceCount": len(privescs), "sampleTimestamps": [privescs[0]["timestamp"]]})
     if shells and transfers:
-        alerts.append(
-            {
-                "ruleId": "CORR-TRANSFER-AFTER-EXEC",
-                "title": "Outbound Transfer / Exfiltration After Execution",
-                "severity": "critical",
-                "riskScore": 92,
-                "category": "Exfiltration",
-                "techniqueId": "T1041",
-                "techniqueName": "Exfiltration Over C2 Channel",
-                "description": "Command execution was followed by data staging, archive, or outbound transfer.",
-                "evidenceCount": len(transfers),
-                "sampleTimestamps": [transfers[0][1]["timestamp"]],
-            }
-        )
+        alerts.append({"ruleId": "CORR-TRANSFER-AFTER-EXEC", "title": "Outbound Transfer / Exfiltration After Execution", "severity": "critical", "riskScore": 92, "category": "Exfiltration", "techniqueId": "T1041", "techniqueName": "Exfiltration Over C2 Channel", "description": "Command execution was followed by data staging, archive, or outbound transfer.", "evidenceCount": len(transfers), "sampleTimestamps": [transfers[0]["timestamp"]]})
 
     alerts.sort(key=lambda a: -a["riskScore"])
     return alerts
 
 
-# ---------- Behavioral Anomaly Detector ----------
-
-
 def detect_anomalies(events: list[dict[str, Any]]) -> dict[str, Any]:
     if not events:
-        return {
-            "summary": {"model": "BehavioralOutlier", "totalEvents": 0, "anomaliesDetected": 0, "scoreBuckets": {"critical": 0, "high": 0, "medium": 0, "low": 0}},
-            "anomalies": [],
-        }
+        return {"summary": {"model": "BehavioralOutlier", "totalEvents": 0, "anomaliesDetected": 0, "scoreBuckets": {"critical": 0, "high": 0, "medium": 0, "low": 0}}, "anomalies": []}
 
-    # Frequency maps to measure rarity of host / source / user / eventType
     type_counts: dict[str, int] = {}
-    ip_counts: dict[str, int] = {}
     for ev in events:
-        t = ev["eventType"]
-        type_counts[t] = type_counts.get(t, 0) + 1
-        if ev["sourceIp"]:
-            ip_counts[ev["sourceIp"]] = ip_counts.get(ev["sourceIp"], 0) + 1
+        type_counts[ev["eventType"]] = type_counts.get(ev["eventType"], 0) + 1
 
     n = len(events)
     anomalies: list[dict[str, Any]] = []
@@ -858,65 +720,72 @@ def detect_anomalies(events: list[dict[str, Any]]) -> dict[str, Any]:
             )
 
     anomalies.sort(key=lambda a: -a["mlScore"])
-    return {
-        "summary": {
-            "model": "BehavioralOutlier-v1",
-            "totalEvents": len(events),
-            "anomaliesDetected": len(anomalies),
-            "scoreBuckets": buckets,
-        },
-        "anomalies": anomalies,
-    }
+    return {"summary": {"model": "BehavioralOutlier-v1", "totalEvents": len(events), "anomaliesDetected": len(anomalies), "scoreBuckets": buckets}, "anomalies": anomalies}
 
 
-# ---------- Public Ingestion Entrypoint ----------
-
-
-def analyze_evidence(
+async def analyze_evidence(
     *,
     filename: str = "evidence.log",
     content: str | None = None,
     content_base64: str | None = None,
+    files: list[dict[str, Any]] | None = None,
+    abuseipdb_key: str | None = None,
 ) -> dict[str, Any]:
-    if content_base64:
-        raw_bytes = base64.b64decode(content_base64)
-        text = raw_bytes.decode("utf-8", errors="replace")
-    elif content is not None:
-        text = content
-        raw_bytes = content.encode("utf-8")
-    else:
-        raise ValueError("Provide evidence text or a file upload.")
+    artifacts = files if files else [{"filename": filename, "content": content, "content_base64": content_base64}]
+    all_raw_records: list[dict[str, Any]] = []
+    combined_bytes = bytearray()
+    parsers_used: list[str] = []
+    formats_used: list[str] = []
 
-    if not raw_bytes:
-        raise ValueError("Uploaded evidence is empty.")
+    for art in artifacts:
+        fname = str(art.get("filename") or "evidence.log")
+        c_b64 = art.get("content_base64")
+        c_txt = art.get("content")
+        if c_b64:
+            raw_bytes = base64.b64decode(c_b64)
+            text = raw_bytes.decode("utf-8", errors="replace")
+        elif c_txt is not None:
+            text = str(c_txt)
+            raw_bytes = text.encode("utf-8")
+        else:
+            continue
+        if not raw_bytes:
+            continue
 
-    hashes = compute_hashes(raw_bytes)
-    ext = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
+        combined_bytes.extend(raw_bytes)
+        ext = ("." + fname.rsplit(".", 1)[-1].lower()) if "." in fname else ""
 
-    if ext == ".pcap":
-        parser_name, raw_records = _parse_pcap_bytes(raw_bytes)
-        fmt = "PCAP"
-    elif ext in {".json", ".jsonl"} or text.lstrip().startswith(("{", "[")):
-        parser_name, raw_records = _parse_json_evidence(text)
-        fmt = "JSON"
-    elif ext == ".reg" or "Windows Registry Editor" in text:
-        parser_name, raw_records = _parse_registry_evidence(text)
-        fmt = "REGISTRY"
-    elif ext == ".xml" or text.lstrip().startswith("<"):
-        parser_name, raw_records = _parse_xml_evidence(text)
-        fmt = "XML/EVTX"
-    elif ext == ".csv":
-        parser_name, raw_records = _parse_csv_evidence(text)
-        fmt = "CSV"
-    else:
-        parser_name, raw_records = _parse_system_logs(text)
-        fmt = "LOG"
+        if ext in {".pcap", ".pcapng"}:
+            p_name, recs = _parse_pcap_or_pcapng(raw_bytes)
+            fmt = "PCAPNG" if ext == ".pcapng" else "PCAP"
+        elif ext in {".json", ".jsonl"} or text.lstrip().startswith(("{", "[")):
+            p_name, recs = _parse_json_evidence(text)
+            fmt = "JSON"
+        elif ext == ".reg" or "Windows Registry Editor" in text:
+            p_name, recs = _parse_registry_evidence(text)
+            fmt = "REGISTRY"
+        elif ext == ".xml" or text.lstrip().startswith("<"):
+            p_name, recs = _parse_xml_evidence(text)
+            fmt = "XML/EVTX"
+        elif ext == ".csv":
+            p_name, recs = _parse_csv_evidence(text)
+            fmt = "CSV"
+        else:
+            p_name, recs = _parse_system_logs(text)
+            fmt = "LOG"
 
-    events, iocs = enrich_and_normalize(raw_records)
+        parsers_used.append(p_name)
+        formats_used.append(fmt)
+        all_raw_records.extend(recs)
+
+    if not combined_bytes:
+        raise ValueError("Provide at least one non-empty forensic file or text artifact.")
+
+    hashes = compute_hashes(bytes(combined_bytes))
+    events, iocs = await enrich_and_normalize(all_raw_records, abuseipdb_key=abuseipdb_key)
     alerts = detect_attack_chains(events)
     anomaly_report = detect_anomalies(events)
 
-    # MITRE matrix aggregation
     mitre_map: dict[str, dict[str, Any]] = {}
     for ev in events:
         m = ev["mitreAttack"]
@@ -924,38 +793,28 @@ def analyze_evidence(
         if not tid:
             continue
         if tid not in mitre_map:
-            mitre_map[tid] = {
-                "techniqueId": tid,
-                "techniqueName": m["techniqueName"],
-                "tactic": m["tactic"],
-                "count": 0,
-                "maxRisk": 0,
-            }
+            mitre_map[tid] = {"techniqueId": tid, "techniqueName": m["techniqueName"], "tactic": m["tactic"], "count": 0, "maxRisk": 0}
         mitre_map[tid]["count"] += 1
         mitre_map[tid]["maxRisk"] = max(mitre_map[tid]["maxRisk"], ev["riskScore"])
 
     mitre_techniques = sorted(mitre_map.values(), key=lambda x: (-x["count"], -x["maxRisk"]))
-
-    # Date groups for timeline
     date_groups: dict[str, int] = {}
     for ev in events:
-        ts = ev.get("timestamp") or ""
-        dt = _parse_iso_dt(ts)
+        dt = _parse_iso_dt(ev.get("timestamp") or "")
         key = dt.strftime("%Y-%m-%d") if dt else "Unparsed / Static"
         date_groups[key] = date_groups.get(key, 0) + 1
 
-    max_risk = max((ev["riskScore"] for ev in events), default=0)
-
+    label_name = str(artifacts[0].get("filename") or "evidence.log") if len(artifacts) == 1 else f"{len(artifacts)} artifacts"
     return {
         "case": {
-            "filename": filename,
-            "format": fmt,
-            "parser": parser_name,
-            "bytes": len(raw_bytes),
+            "filename": label_name,
+            "format": " + ".join(dict.fromkeys(formats_used)),
+            "parser": ", ".join(dict.fromkeys(parsers_used)),
+            "bytes": len(combined_bytes),
             "sha256": hashes["sha256"],
             "md5": hashes["md5"],
             "eventCount": len(events),
-            "maxRiskScore": max_risk,
+            "maxRiskScore": max((ev["riskScore"] for ev in events), default=0),
         },
         "events": events,
         "timelineGroups": [{"date": k, "count": v} for k, v in date_groups.items()],
@@ -964,9 +823,6 @@ def analyze_evidence(
         "anomalies": anomaly_report,
         "iocs": iocs,
     }
-
-
-# ---------- Forensic Report & RAG Copilot ----------
 
 
 def _deterministic_report(analysis: dict[str, Any]) -> str:
@@ -980,10 +836,10 @@ def _deterministic_report(analysis: dict[str, Any]) -> str:
     lines = [
         f"# Forensic Investigation Report — `{case['filename']}`",
         "",
-        "> **Human-in-the-Loop Notice:** This draft was synthesized automatically from parsed evidence artifacts. All conclusions must be verified by a qualified analyst before formal sign-off.",
+        "> **Human-in-the-Loop Notice:** Draft synthesized from parsed evidence artifacts. Verify all findings before sign-off.",
         "",
         "## 1. Chain of Custody & Artifact Metadata",
-        f"- **Evidence File:** `{case['filename']}` ({case['format']}, {case['bytes']} bytes)",
+        f"- **Artifact:** `{case['filename']}` ({case['format']}, {case['bytes']} bytes)",
         f"- **SHA-256:** `{case['sha256']}`",
         f"- **MD5:** `{case['md5']}`",
         f"- **Parser:** `{case['parser']}` · **Normalized Events:** {case['eventCount']}",
@@ -992,17 +848,13 @@ def _deterministic_report(analysis: dict[str, Any]) -> str:
         "## 2. Executive Observations",
     ]
     if chains:
-        lines.append(
-            f"Correlation analysis identified **{len(chains)} multi-stage attack chain(s)**, led by **{chains[0]['title']}** (`{chains[0]['techniqueId']}`, risk {chains[0]['riskScore']}/100)."
-        )
+        lines.append(f"Correlation analysis identified **{len(chains)} multi-stage attack chain(s)**, led by **{chains[0]['title']}** (`{chains[0]['techniqueId']}`, risk {chains[0]['riskScore']}/100).")
     else:
-        lines.append("No multi-stage correlation chain exceeded alert thresholds; individual high-scoring events and IOCs are documented below.")
+        lines.append("No multi-stage correlation chain exceeded alert thresholds; individual events and IOCs are documented below.")
 
     lines.extend(["", "## 3. Key Evidence Findings"])
     for idx, ev in enumerate(top_events, start=1):
-        lines.append(
-            f"{idx}. **[{ev['riskLevel'].upper()} · {ev['riskScore']}]** `{ev['timestamp'] or 'static'}` — {ev['detail'][:160]}"
-        )
+        lines.append(f"{idx}. **[{ev['riskLevel'].upper()} · {ev['riskScore']}]** `{ev['timestamp'] or 'static'}` — {ev['detail'][:160]}")
 
     lines.extend(["", "## 4. MITRE ATT&CK Correlation"])
     if mitre:
@@ -1012,22 +864,13 @@ def _deterministic_report(analysis: dict[str, Any]) -> str:
         lines.append("- No MITRE ATT&CK techniques matched.")
 
     lines.extend(["", "## 5. Threat Indicators (IOCs)"])
-    malicious_iocs = [i for i in iocs if i["isMalicious"] or i["score"] >= 50]
-    if malicious_iocs:
-        for ioc in malicious_iocs[:8]:
+    if iocs:
+        for ioc in iocs[:8]:
             lines.append(f"- `{ioc['value']}` ({ioc['type']}, score {ioc['score']}) — {ioc['details']}")
     else:
-        lines.append("- No high-confidence malicious IPs or hashes observed.")
+        lines.append("- No public IPv4 addresses or MD5/SHA-256 hashes observed.")
 
-    lines.extend(
-        [
-            "",
-            "## 6. Recommended Containment & Remediation",
-            "1. Isolate affected hosts and rotate credentials for any accounts present in brute-force or privileged execution events.",
-            "2. Block flagged public IPs / C2 domains at perimeter firewalls and inspect outbound proxy logs.",
-            "3. Preserve raw evidence (`SHA-256` verified above) and review persistence entries (cron, systemd, Run keys).",
-        ]
-    )
+    lines.extend(["", "## 6. Recommended Containment & Remediation", "1. Rotate credentials and revoke sessions associated with anomalous logon events.", "2. Review flagged public IPs and open CVE ports reported by Shodan InternetDB / AbuseIPDB.", "3. Preserve original evidence alongside the verified SHA-256 digest."])
     return "\n".join(lines)
 
 
@@ -1035,37 +878,23 @@ async def generate_forensic_report(analysis: dict[str, Any]) -> dict[str, Any]:
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if not api_key:
         return {"report": _deterministic_report(analysis), "source": "deterministic-engine"}
-
     compact = {
         "case": analysis["case"],
         "attackChains": analysis["attackChains"][:6],
         "mitre": analysis["mitre"][:10],
         "iocs": analysis["iocs"][:10],
         "topEvents": [
-            {
-                "timestamp": e["timestamp"],
-                "eventType": e["eventType"],
-                "user": e["user"],
-                "sourceIp": e["sourceIp"],
-                "riskScore": e["riskScore"],
-                "detail": e["detail"][:200],
-            }
+            {"timestamp": e["timestamp"], "eventType": e["eventType"], "user": e["user"], "sourceIp": e["sourceIp"], "riskScore": e["riskScore"], "detail": e["detail"][:200]}
             for e in sorted(analysis["events"], key=lambda x: -x["riskScore"])[:15]
         ],
     }
-
     try:
         client = AsyncAnthropic(api_key=api_key)
         model = os.environ.get("EXPLAINER_MODEL", "claude-haiku-4-5")
         resp = await client.messages.create(
             model=model,
             max_tokens=1200,
-            system=(
-                "You are Red-Eye's forensic report drafting assistant. Write an objective, legally neutral "
-                "digital forensics investigation report in Markdown grounded strictly in the provided evidence JSON. "
-                "Include Chain of Custody (SHA-256), Executive Observations, Attack Chains, MITRE ATT&CK mappings, "
-                "IOCs, and Remediation steps. State only facts present in the evidence."
-            ),
+            system="You are Red-Eye's forensic report drafting assistant. Write an objective, neutral digital forensics investigation report in Markdown grounded strictly in the provided evidence JSON.",
             messages=[{"role": "user", "content": json.dumps(compact, indent=2)}],
         )
         text = "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text")
@@ -1082,8 +911,7 @@ def _retrieve_relevant_events(question: str, events: list[dict[str, Any]], top_k
     for ev in events:
         hay = f"{ev['timestamp']} {ev['eventType']} {ev['user']} {ev['sourceIp']} {ev['detail']} {ev['mitreAttack'].get('techniqueId', '')}".lower()
         hits = sum(2.5 for t in terms if t in hay)
-        rank = hits + (ev["riskScore"] / 40.0)
-        scored.append((rank, ev))
+        scored.append((hits + (ev["riskScore"] / 40.0), ev))
     scored.sort(key=lambda x: -x[0])
     return [ev for _, ev in scored[:top_k]]
 
@@ -1091,34 +919,15 @@ def _retrieve_relevant_events(question: str, events: list[dict[str, Any]], top_k
 async def answer_forensic_question(question: str, analysis: dict[str, Any]) -> dict[str, Any]:
     relevant = _retrieve_relevant_events(question, analysis.get("events", []))
     api_key = os.environ.get("ANTHROPIC_API_KEY")
-
     if api_key:
         try:
             client = AsyncAnthropic(api_key=api_key)
             model = os.environ.get("EXPLAINER_MODEL", "claude-haiku-4-5")
-            ctx = {
-                "case": analysis.get("case"),
-                "attackChains": analysis.get("attackChains", [])[:5],
-                "iocs": analysis.get("iocs", [])[:8],
-                "retrievedEvents": [
-                    {
-                        "id": e["id"],
-                        "timestamp": e["timestamp"],
-                        "riskScore": e["riskScore"],
-                        "mitre": e["mitreAttack"].get("techniqueId"),
-                        "detail": e["detail"][:250],
-                    }
-                    for e in relevant
-                ],
-            }
+            ctx = {"case": analysis.get("case"), "attackChains": analysis.get("attackChains", [])[:5], "iocs": analysis.get("iocs", [])[:8], "retrievedEvents": [{"id": e["id"], "timestamp": e["timestamp"], "riskScore": e["riskScore"], "mitre": e["mitreAttack"].get("techniqueId"), "detail": e["detail"][:250]} for e in relevant]}
             resp = await client.messages.create(
                 model=model,
                 max_tokens=500,
-                system=(
-                    "You are Red-Eye's RAG Forensic Copilot. Answer the investigator's question concisely "
-                    "using ONLY the retrieved evidence logs, attack chains, and IOCs provided. Cite timestamps "
-                    "and event IDs when relevant."
-                ),
+                system="You are Red-Eye's RAG Forensic Copilot. Answer concisely using ONLY the retrieved evidence logs, attack chains, and IOCs provided.",
                 messages=[{"role": "user", "content": f"Question: {question}\n\nEvidence Context:\n{json.dumps(ctx, indent=2)}"}],
             )
             text = "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text")
@@ -1127,17 +936,12 @@ async def answer_forensic_question(question: str, analysis: dict[str, Any]) -> d
         except Exception:
             pass
 
-    # Deterministic RAG fallback grounded in retrieved events
     if not relevant:
         return {"answer": "No matching events found in the current evidence set.", "citations": [], "source": "rag-retriever"}
-
-    lines = [
-        f"Based on the top {len(relevant)} retrieved evidence record(s) for `{analysis['case']['filename']}`:"
-    ]
+    lines = [f"Based on the top {len(relevant)} retrieved evidence record(s) for `{analysis['case']['filename']}`:"]
     for ev in relevant[:4]:
         mitre = f" [{ev['mitreAttack']['techniqueId']}]" if ev["mitreAttack"].get("techniqueId") else ""
         lines.append(f"- **{ev['id']}** (`{ev['timestamp'] or 'static'}`, risk {ev['riskScore']}{mitre}): {ev['detail'][:150]}")
     if analysis.get("attackChains"):
-        top_chain = analysis["attackChains"][0]
-        lines.append(f"Correlated chain: **{top_chain['title']}** ({top_chain['techniqueId']}).")
+        lines.append(f"Correlated chain: **{analysis['attackChains'][0]['title']}** ({analysis['attackChains'][0]['techniqueId']}).")
     return {"answer": "\n".join(lines), "citations": relevant[:4], "source": "rag-retriever"}

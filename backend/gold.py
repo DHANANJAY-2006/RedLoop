@@ -1,44 +1,83 @@
 """Red-Gold behavioral modeling, access-boundary, and passive verification engine.
 
 Implements:
-- Observer & Sanitizer: strips passwords, cookies, Bearer tokens, API keys,
-  emails, and raw sensitive payloads from recorded HTTP traces or imported tool
-  outputs before analysis.
-- SYNTRIX: reconstructs multi-step stateful workflows and infers candidate
-  business rules tagged with exact evidence event IDs.
+- Live Public URL Crawler (SSRF-guarded): discovers same-origin routes, forms,
+  robots/sitemap entries, and OpenAPI/Swagger endpoints on a real public URL and
+  records anonymous HTTP boundary responses.
+- Multi-Format Log & Trace Observer + Sanitizer: ingests real HAR 1.2 exports,
+  Nginx/Apache combined access logs, JSON/NDJSON HTTP event logs, or structured
+  request traces, stripping passwords, cookies, Bearer tokens, JWTs, API keys,
+  and emails prior to modeling.
+- SYNTRIX: reconstructs per-actor multi-step stateful workflows and infers
+  evidence-backed business/security rules.
 - GHOSTTRACE: builds a Role × Normalized-Resource matrix (ALLOWED / DENIED /
   MIXED / UNOBSERVED).
 - Unified Intelligence Graph: merges roles, workflows, resources, and findings
   into nodes + edges.
-- Reasoning & Passive Verification: flags access-control and workflow-state
-  anomalies strictly from recorded evidence, computes Northstar benchmark
-  coverage, and builds JSON / Markdown / HTML / CSV exports.
+- Reasoning & Trust-Boundary Scorecard: flags real privilege leaks, missing auth
+  boundaries, workflow state skips, and trace credential exposure, imports real
+  SARIF/Trivy/ZAP/Burp findings, scores 5 trust-boundary hygiene dimensions, and
+  exports Markdown, HTML, CSV, and JSON.
 """
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import html
 import io
 import json
+import os
 import re
 from typing import Any
+from urllib.parse import urljoin, urlparse
+
+import httpx
+
+from shield import validate_public_url
 
 SENSITIVE_KEY_RE = re.compile(
-    r"(password|passwd|pwd|cookie|set-cookie|authorization|token|secret|api[_-]?key|session)",
+    r"(password|passwd|pwd|cookie|set-cookie|authorization|token|secret|api[_-]?key|session|csrf)",
     re.I,
 )
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.I)
 JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
 
-NORTHSTAR_BENCHMARK_CATALOG: tuple[dict[str, str], ...] = (
-    {"id": "NS-01", "category": "Access Control", "label": "Cross-role / IDOR order access"},
-    {"id": "NS-02", "category": "Role Boundary", "label": "Privilege leak into seller/admin API"},
-    {"id": "NS-03", "category": "Workflow Integrity", "label": "Checkout / state sequence bypass"},
-    {"id": "NS-04", "category": "Business Logic", "label": "Repeated gift-card or coupon redemption"},
-    {"id": "NS-05", "category": "Data Hygiene", "label": "Sensitive token / email exposure in trace"},
+ACCESS_LOG_RE = re.compile(
+    r'^(?P<ip>\S+)\s+\S+\s+(?P<user>\S+)\s+\[(?P<ts>[^\]]+)\]\s+'
+    r'"(?P<method>[A-Z]+)\s+(?P<path>\S+)(?:\s+HTTP/[\d.]+)?"\s+'
+    r'(?P<status>\d{3})\s+(?P<bytes>\S+)'
+    r'(?:\s+"(?P<referer>[^"]*)"\s+"(?P<ua>[^"]*)")?'
+)
+
+TRUST_BOUNDARY_CHECKS: tuple[dict[str, str], ...] = (
+    {
+        "id": "TB-01",
+        "category": "Privilege Isolation",
+        "label": "Admin & privileged routes enforce 401/403 against lower roles",
+    },
+    {
+        "id": "TB-02",
+        "category": "Access Control",
+        "label": "Parameterized object routes ({id}) enforce ownership checks",
+    },
+    {
+        "id": "TB-03",
+        "category": "Workflow Integrity",
+        "label": "Multi-step state flows preserve prerequisite transitions",
+    },
+    {
+        "id": "TB-04",
+        "category": "Business Logic",
+        "label": "Sensitive redemption & mutation actions enforce idempotency",
+    },
+    {
+        "id": "TB-05",
+        "category": "Trace & Header Hygiene",
+        "label": "No raw tokens, cookies, credentials, or exposed specs in traffic",
+    },
 )
 
 
@@ -49,9 +88,8 @@ def _sanitize_text(text: str, stats: dict[str, int]) -> str:
     out, n_bearer = BEARER_RE.subn(r"\1[REDACTED_TOKEN]", out)
     out, n_jwt = JWT_RE.subn("[REDACTED_JWT]", out)
     out, n_email = EMAIL_RE.subn("[REDACTED_EMAIL]", out)
-    # Redact password=... or token=... in query/form bodies
     out, n_kv = re.subn(
-        r"((?:password|passwd|token|secret|cookie|api_key)=)([^&\s]+)",
+        r"((?:password|passwd|token|secret|cookie|api_key|session)=)([^&\s;]+)",
         r"\1[REDACTED]",
         out,
         flags=re.I,
@@ -85,82 +123,186 @@ def _normalize_resource(path: str) -> str:
     for seg in clean.split("/"):
         if not seg:
             continue
-        if re.fullmatch(r"\d+|[0-9a-fA-F\-]{8,}|ord-\d+|usr-\d+|gc-\w+", seg):
+        if re.fullmatch(r"\d+|[0-9a-fA-F\-]{8,}|(?:ord|usr|user|item|gc|inv)-\w+", seg, re.I):
             segments.append("{id}")
         else:
             segments.append(seg)
     return "/" + "/".join(segments)
 
 
+def _infer_role_from_signals(
+    *,
+    explicit_role: str = "",
+    headers: list[dict[str, Any]] | dict[str, Any] | None = None,
+    user: str = "",
+    path: str = "",
+) -> str:
+    if explicit_role.strip():
+        return explicit_role.strip().lower()
+
+    header_blob = ""
+    if isinstance(headers, dict):
+        header_blob = " ".join(f"{k}:{v}" for k, v in headers.items())
+    elif isinstance(headers, list):
+        header_blob = " ".join(f"{h.get('name', '')}:{h.get('value', '')}" for h in headers if isinstance(h, dict))
+
+    combined = f"{user} {header_blob} {path}".lower()
+    if user and user not in {"-", "anonymous", "guest"}:
+        if "admin" in user.lower():
+            return "admin"
+        if any(k in user.lower() for k in ("seller", "vendor", "staff", "mod")):
+            return "seller"
+        return "authenticated"
+
+    if any(k in header_blob.lower() for k in ("authorization", "bearer ", "cookie", "x-api-key", "x-auth")):
+        if "admin" in combined:
+            return "admin"
+        if any(k in combined for k in ("seller", "vendor", "merchant")):
+            return "seller"
+        return "authenticated"
+
+    return "anonymous"
+
+
 def _parse_trace_events(raw_trace: str) -> list[dict[str, Any]]:
     stripped = raw_trace.strip()
+    if not stripped:
+        return []
+
     items: list[dict[str, Any]] = []
     if stripped.startswith("["):
         data = json.loads(stripped)
         if isinstance(data, list):
             items = [x for x in data if isinstance(x, dict)]
-    elif stripped.startswith("{"):
+        return items
+
+    if stripped.startswith("{"):
         try:
             obj = json.loads(stripped)
             if isinstance(obj, dict):
                 if isinstance(obj.get("log"), dict) and isinstance(obj["log"].get("entries"), list):
-                    # HAR format support
                     for idx, entry in enumerate(obj["log"]["entries"], start=1):
                         req = entry.get("request") or {}
                         resp = entry.get("response") or {}
-                        url = str(req.get("url") or "/")
-                        path = "/" + url.split("://", 1)[-1].split("/", 1)[-1] if "://" in url else url
+                        url_str = str(req.get("url") or "/")
+                        parsed_url = urlparse(url_str)
+                        path = parsed_url.path or "/"
+                        if parsed_url.query:
+                            path = f"{path}?{parsed_url.query}"
+                        req_headers = req.get("headers") or []
+                        inferred_role = _infer_role_from_signals(headers=req_headers, path=path)
                         items.append(
                             {
                                 "id": f"har-{idx}",
                                 "ts": entry.get("startedDateTime", ""),
-                                "role": "customer",
+                                "role": inferred_role,
+                                "actor": f"{inferred_role}:{parsed_url.netloc or 'session'}",
                                 "method": req.get("method", "GET"),
                                 "path": path,
                                 "status": resp.get("status", 200),
+                                "headers": req_headers,
+                                "body": (req.get("postData") or {}).get("text", ""),
                             }
                         )
-                elif isinstance(obj.get("events"), list):
-                    items = [x for x in obj["events"] if isinstance(x, dict)]
-                else:
-                    items = [obj]
+                    return items
+                if isinstance(obj.get("events"), list):
+                    return [x for x in obj["events"] if isinstance(x, dict)]
+                return [obj]
         except json.JSONDecodeError:
-            for ln in stripped.splitlines():
-                if ln.strip():
-                    items.append(json.loads(ln))
-    else:
-        for ln in stripped.splitlines():
-            s = ln.strip()
-            if not s:
+            pass  # Fall through to NDJSON / line-by-line parsing
+
+    for idx, ln in enumerate(stripped.splitlines(), start=1):
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith("{"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    items.append(parsed)
                 continue
-            if s.startswith("{"):
-                items.append(json.loads(s))
-                continue
-            # Simple line syntax: ROLE METHOD PATH STATUS [step]
-            parts = s.split()
-            if len(parts) >= 4:
-                items.append(
-                    {
-                        "role": parts[0],
-                        "method": parts[1].upper(),
-                        "path": parts[2],
-                        "status": int(parts[3]) if parts[3].isdigit() else 200,
-                        "step": parts[4] if len(parts) > 4 else "",
-                    }
-                )
+            except json.JSONDecodeError:
+                pass
+
+        m_acc = ACCESS_LOG_RE.match(s)
+        if m_acc:
+            gd = m_acc.groupdict()
+            role = _infer_role_from_signals(user=gd["user"], path=gd["path"])
+            actor = gd["user"] if gd["user"] != "-" else gd["ip"]
+            items.append(
+                {
+                    "id": f"log-{idx}",
+                    "ts": gd["ts"],
+                    "role": role,
+                    "actor": actor,
+                    "method": gd["method"],
+                    "path": gd["path"],
+                    "status": int(gd["status"]),
+                    "note": gd.get("ua") or "",
+                }
+            )
+            continue
+
+        parts = s.split()
+        if len(parts) >= 4 and parts[3].isdigit():
+            items.append(
+                {
+                    "id": f"line-{idx}",
+                    "role": parts[0],
+                    "method": parts[1].upper(),
+                    "path": parts[2],
+                    "status": int(parts[3]),
+                    "step": parts[4] if len(parts) > 4 else "",
+                }
+            )
+        elif len(parts) >= 2 and parts[0].upper() in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}:
+            items.append(
+                {
+                    "id": f"line-{idx}",
+                    "role": "anonymous",
+                    "method": parts[0].upper(),
+                    "path": parts[1],
+                    "status": int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 200,
+                }
+            )
     return items
 
 
 def _parse_external_findings(raw_import: str | None, stats: dict[str, int]) -> list[dict[str, Any]]:
     if not raw_import or not raw_import.strip():
         return []
+
+    stripped = raw_import.strip()
+    imported: list[dict[str, Any]] = []
+
+    # Support Burp XML exports safely without XML parser entity expansion
+    if stripped.startswith("<"):
+        for idx, block in enumerate(re.findall(r"<issue>(.*?)</issue>", stripped, re.S), start=1):
+            name_m = re.search(r"<name>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</name>", block, re.S)
+            sev_m = re.search(r"<severity>(.*?)</severity>", block, re.S)
+            path_m = re.search(r"<path>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</path>", block, re.S)
+            detail_m = re.search(r"<issueDetail>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</issueDetail>", block, re.S)
+            imported.append(
+                {
+                    "id": f"imp-burp-{idx}",
+                    "source": "Burp Suite",
+                    "title": _sanitize_text((name_m.group(1) if name_m else "Burp Finding").strip(), stats),
+                    "severity": (sev_m.group(1).strip().lower() if sev_m else "medium"),
+                    "status": "Observed",
+                    "category": "Imported Tool",
+                    "resource": _sanitize_text((path_m.group(1) if path_m else "/").strip(), stats),
+                    "description": _sanitize_text(re.sub(r"<[^>]+>", "", detail_m.group(1) if detail_m else ""), stats)[:240],
+                    "evidenceIds": [],
+                }
+            )
+        return imported
+
     try:
-        data = json.loads(raw_import)
+        data = json.loads(stripped)
     except json.JSONDecodeError:
         return []
 
-    imported: list[dict[str, Any]] = []
-    # SARIF 2.1.0 (Semgrep / Red-Shield)
+    # SARIF 2.1.0 (Semgrep / Red-Shield / CodeQL)
     if isinstance(data, dict) and isinstance(data.get("runs"), list):
         for run in data["runs"]:
             tool_name = str(((run.get("tool") or {}).get("driver") or {}).get("name") or "SARIF")
@@ -184,7 +326,7 @@ def _parse_external_findings(raw_import: str | None, stats: dict[str, int]) -> l
                 )
         return imported
 
-    # Trivy JSON (Results[].Vulnerabilities[])
+    # Trivy JSON
     if isinstance(data, dict) and isinstance(data.get("Results"), list):
         for r in data["Results"]:
             target = str(r.get("Target") or "trivy")
@@ -204,8 +346,8 @@ def _parse_external_findings(raw_import: str | None, stats: dict[str, int]) -> l
                 )
         return imported
 
-    # OWASP ZAP / Burp style list or {alerts: [...]} / {issues: [...]}
-    alerts = []
+    # OWASP ZAP / generic JSON list
+    alerts: list[Any] = []
     if isinstance(data, dict):
         alerts = data.get("alerts") or data.get("issues") or data.get("findings") or []
     elif isinstance(data, list):
@@ -234,34 +376,206 @@ def _infer_step_name(path: str, explicit: str = "") -> str:
     if explicit:
         return explicit
     norm = _normalize_resource(path).lower()
-    if "cart" in norm:
+    if "cart" in norm or "bag" in norm:
         return "cart"
-    if "checkout" in norm:
+    if "checkout" in norm or "payment" in norm or "pay" in norm:
         return "checkout"
-    if "gift" in norm or "redeem" in norm or "coupon" in norm:
+    if "gift" in norm or "redeem" in norm or "coupon" in norm or "promo" in norm:
         return "gift_card_redeem"
     if "return" in norm or "cancel" in norm or "refund" in norm:
         return "return_cancel"
-    if "login" in norm or "auth" in norm:
+    if any(k in norm for k in ("login", "auth", "signin", "token", "oauth")):
         return "authenticate"
     if "admin" in norm:
         return "admin_action"
-    if "seller" in norm:
+    if any(k in norm for k in ("seller", "vendor", "dashboard")):
         return "seller_action"
-    if "order" in norm:
+    if "order" in norm or "invoice" in norm or "account" in norm:
         return "order_view"
+    if any(k in norm for k in ("openapi", "swagger", "graphql", "api")):
+        return "api_endpoint"
     return "browse"
 
 
-def analyze_gold_session(
+async def crawl_public_url(target_url: str) -> tuple[str, list[dict[str, Any]]]:
+    """Passively observe a real public URL's links, forms, robots/sitemap, and boundary status codes."""
+    validated = validate_public_url(target_url)
+    parsed_root = urlparse(validated)
+    origin = f"{parsed_root.scheme}://{parsed_root.netloc}"
+
+    observed: list[dict[str, Any]] = []
+    discovered_paths: list[tuple[str, str, str]] = []  # (method, path, note)
+    seen_targets: set[tuple[str, str]] = set()
+
+    def _queue_path(method: str, candidate: str, note: str) -> None:
+        joined = urljoin(origin + "/", candidate.strip())
+        pu = urlparse(joined)
+        if pu.scheme in {"http", "https"} and pu.netloc == parsed_root.netloc:
+            path = pu.path or "/"
+            if pu.query:
+                path = f"{path}?{pu.query}"
+            key = (method.upper(), path)
+            if key not in seen_targets and len(discovered_paths) < 16:
+                seen_targets.add(key)
+                discovered_paths.append((method.upper(), path, note))
+
+    async with httpx.AsyncClient(
+        timeout=7.0,
+        follow_redirects=False,
+        headers={"User-Agent": "RedLoop-RedGold-Observer/2.0"},
+    ) as client:
+        try:
+            root_resp = await client.get(validated)
+        except Exception as exc:
+            raise ValueError(f"Unable to connect to {validated}: {exc}") from exc
+
+        root_path = parsed_root.path or "/"
+        observed.append(
+            {
+                "id": "live-1",
+                "ts": "live-crawl",
+                "role": "anonymous",
+                "actor": f"anonymous@{parsed_root.netloc}",
+                "method": "GET",
+                "path": root_path,
+                "status": root_resp.status_code,
+                "note": f"Root document ({root_resp.headers.get('content-type', 'unknown').split(';')[0]})",
+                "body": root_resp.text[:300] if root_resp.headers.get("content-type", "").startswith("text") else "",
+            }
+        )
+        seen_targets.add(("GET", root_path))
+
+        html_body = root_resp.text[:120_000] if "html" in root_resp.headers.get("content-type", "").lower() else ""
+
+        # Extract same-origin <a href>, <form action>, and JS /api/... references
+        for href in re.findall(r'<a[^>]+href=["\']([^"\'#]+)["\']', html_body, re.I):
+            _queue_path("GET", href, "Discovered <a href> navigation link")
+        for form_tag in re.findall(r"<form([^>]*)>", html_body, re.I):
+            act_m = re.search(r'action=["\']([^"\']+)["\']', form_tag, re.I)
+            met_m = re.search(r'method=["\']([^"\']+)["\']', form_tag, re.I)
+            if act_m:
+                _queue_path((met_m.group(1) if met_m else "GET"), act_m.group(1), "Discovered HTML <form> target")
+        for api_ref in re.findall(r'["\'](/(?:api|v\d+|graphql|auth|admin)/[A-Za-z0-9_./\-]+)["\']', html_body):
+            _queue_path("GET", api_ref, "Referenced script API route")
+
+        # Always passively inspect common discovery / trust-boundary metadata routes
+        for probe_path, probe_note in (
+            ("/robots.txt", "Crawler policy check"),
+            ("/sitemap.xml", "Sitemap discovery"),
+            ("/openapi.json", "Exposed OpenAPI specification check"),
+            ("/swagger.json", "Exposed Swagger specification check"),
+            ("/.well-known/security.txt", "Security contact policy"),
+        ):
+            _queue_path("GET", probe_path, probe_note)
+
+        # Fetch robots.txt synchronously to seed any Disallow paths into boundary checks
+        try:
+            rob = await client.get(f"{origin}/robots.txt")
+            if rob.status_code == 200 and len(rob.text) < 20_000:
+                for dis in re.findall(r"(?i)^Disallow:\s*(\S+)", rob.text, re.M):
+                    if dis.startswith("/") and len(dis) > 1:
+                        _queue_path("GET", dis.rstrip("*"), "Listed in robots.txt Disallow")
+        except Exception:
+            pass
+
+        async def _probe_one(idx_num: int, method: str, path: str, note: str) -> dict[str, Any]:
+            # Never submit unprompted mutating requests on live third-party targets — observe safely with GET/HEAD
+            safe_method = "GET" if method in {"GET", "HEAD"} else "OPTIONS"
+            try:
+                resp = await client.request(safe_method, urljoin(origin + "/", path.lstrip("/")))
+                ct = resp.headers.get("content-type", "").split(";")[0]
+                return {
+                    "id": f"live-{idx_num}",
+                    "ts": "live-crawl",
+                    "role": "anonymous",
+                    "actor": f"anonymous@{parsed_root.netloc}",
+                    "method": safe_method,
+                    "path": path,
+                    "status": resp.status_code,
+                    "note": f"{note} ({ct or 'no-ct'})",
+                    "body": resp.text[:180] if "json" in ct or "text" in ct else "",
+                }
+            except Exception as exc:
+                return {
+                    "id": f"live-{idx_num}",
+                    "ts": "live-crawl",
+                    "role": "anonymous",
+                    "actor": f"anonymous@{parsed_root.netloc}",
+                    "method": safe_method,
+                    "path": path,
+                    "status": 0,
+                    "note": f"{note} (request error: {exc})",
+                    "body": "",
+                }
+
+        results = await asyncio.gather(
+            *[_probe_one(idx, m, p, n) for idx, (m, p, n) in enumerate(discovered_paths, start=2)]
+        )
+        observed.extend([r for r in results if r["status"] > 0])
+
+    return validated, observed
+
+
+async def _synthesize_gemini_reasoning(
+    target: str,
+    event_count: int,
+    roles: list[str],
+    findings: list[dict[str, Any]],
+) -> str | None:
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if not api_key:
+        return None
+    prompt = (
+        f"You are Red-Gold, an application trust-boundary analyst. Target: {target}. "
+        f"Events analyzed: {event_count}. Observed roles: {', '.join(roles)}. "
+        f"Findings: {json.dumps(findings[:8])}. "
+        "Provide a concise 3-sentence executive summary of the observed app behavior, trust boundaries, and highest-priority remediation."
+    )
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}",
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                return (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                    or None
+                )
+    except Exception:
+        return None
+    return None
+
+
+async def analyze_gold_session(
     *,
-    target_name: str = "Northstar Market (http://127.0.0.1:4173)",
-    raw_trace: str,
+    target_name: str = "",
+    input_mode: str = "trace",
+    raw_trace: str = "",
+    target_url: str = "",
     external_findings_raw: str | None = None,
 ) -> dict[str, Any]:
-    raw_items = _parse_trace_events(raw_trace)
-    if not raw_items:
-        raise ValueError("Provide at least one HTTP trace event or HAR entry.")
+    effective_target = target_name.strip()
+
+    if input_mode == "url":
+        if not target_url.strip():
+            raise ValueError("Enter a public https:// URL to crawl and model.")
+        validated_url, raw_items = await crawl_public_url(target_url)
+        if not effective_target:
+            effective_target = validated_url
+    else:
+        raw_items = _parse_trace_events(raw_trace)
+        if not raw_items:
+            raise ValueError(
+                "No valid HTTP trace events found. Upload/paste a HAR 1.2 JSON file, Nginx/Apache access log, NDJSON events, or structured request lines."
+            )
+        if not effective_target:
+            effective_target = "Uploaded HTTP Trace"
 
     redaction_stats = {"secrets": 0, "tokens": 0, "emails": 0}
     sanitized_events: list[dict[str, Any]] = []
@@ -277,7 +591,11 @@ def analyze_gold_session(
         )
         path = str(clean_item.get("path") or "/")
         norm_res = _normalize_resource(path)
-        role = str(clean_item.get("role") or "anonymous").lower()
+        role = _infer_role_from_signals(
+            explicit_role=str(clean_item.get("role") or ""),
+            headers=item.get("headers"),
+            path=path,
+        )
         method = str(clean_item.get("method") or "GET").upper()
         status = int(clean_item.get("status") or 200)
         step = _infer_step_name(path, str(clean_item.get("step") or ""))
@@ -327,53 +645,59 @@ def analyze_gold_session(
             }
         )
 
-    # Candidate business rules inferred from observed evidence
     candidate_rules: list[dict[str, Any]] = []
     steps_seen = {e["step"] for e in sanitized_events}
     if "cart" in steps_seen and "checkout" in steps_seen:
-        ev_ids = [e["id"] for e in sanitized_events if e["step"] in {"cart", "checkout"}]
         candidate_rules.append(
             {
                 "id": "RULE-SYN-01",
                 "rule": "Checkout requires an active cart session before order creation.",
-                "evidenceIds": ev_ids[:4],
+                "evidenceIds": [e["id"] for e in sanitized_events if e["step"] in {"cart", "checkout"}][:4],
                 "confidence": "high",
             }
         )
     if "gift_card_redeem" in steps_seen:
-        ev_ids = [e["id"] for e in sanitized_events if e["step"] == "gift_card_redeem"]
         candidate_rules.append(
             {
                 "id": "RULE-SYN-02",
-                "rule": "Gift card redemption must be idempotent (single-use per code/order).",
-                "evidenceIds": ev_ids[:4],
+                "rule": "Gift card / coupon redemption must be idempotent (single-use per code/order).",
+                "evidenceIds": [e["id"] for e in sanitized_events if e["step"] == "gift_card_redeem"][:4],
                 "confidence": "high",
             }
         )
     if "return_cancel" in steps_seen:
-        ev_ids = [e["id"] for e in sanitized_events if e["step"] == "return_cancel"]
         candidate_rules.append(
             {
                 "id": "RULE-SYN-03",
-                "rule": "Order return/cancel only permitted by owning customer on non-finalized state.",
-                "evidenceIds": ev_ids[:4],
+                "rule": "Order return/cancel must verify resource ownership and pre-shipped state.",
+                "evidenceIds": [e["id"] for e in sanitized_events if e["step"] == "return_cancel"][:4],
                 "confidence": "medium",
             }
         )
     if any("/admin" in e["resource"] for e in sanitized_events):
-        ev_ids = [e["id"] for e in sanitized_events if "/admin" in e["resource"]]
         candidate_rules.append(
             {
                 "id": "RULE-SYN-04",
-                "rule": "Administrative routes (/api/admin/*) must deny anonymous, customer, and seller roles.",
-                "evidenceIds": ev_ids[:4],
+                "rule": "Administrative routes (/admin*) must deny unauthenticated and lower-privilege roles.",
+                "evidenceIds": [e["id"] for e in sanitized_events if "/admin" in e["resource"]][:4],
                 "confidence": "high",
+            }
+        )
+    if any("openapi" in e["resource"] or "swagger" in e["resource"] for e in sanitized_events):
+        candidate_rules.append(
+            {
+                "id": "RULE-SYN-05",
+                "rule": "API specification endpoints (/openapi.json, /swagger.json) should require auth in production.",
+                "evidenceIds": [e["id"] for e in sanitized_events if "openapi" in e["resource"] or "swagger" in e["resource"]][:4],
+                "confidence": "medium",
             }
         )
 
     # ---------- GHOSTTRACE: Role × Resource Matrix ----------
-    roles_order = ["anonymous", "customer", "seller", "admin"]
-    observed_roles = list(dict.fromkeys([r for r in roles_order if any(e["role"] == r for e in sanitized_events)] + sorted({e["role"] for e in sanitized_events})))
+    roles_order = ["anonymous", "authenticated", "customer", "seller", "admin"]
+    observed_roles = list(
+        dict.fromkeys([r for r in roles_order if any(e["role"] == r for e in sanitized_events)] + sorted({e["role"] for e in sanitized_events}))
+    )
     resources = sorted({e["resource"] for e in sanitized_events})
 
     matrix: dict[str, dict[str, dict[str, Any]]] = {}
@@ -396,14 +720,15 @@ def analyze_gold_session(
 
     # ---------- Passive Verification & Reasoning ----------
     findings: list[dict[str, Any]] = []
-    matched_bench: set[str] = set()
+    flagged_tb: set[str] = set()
+    observed_tb: set[str] = set()
 
-    # 1. Role boundary checks (/admin and /seller accessed by lower roles)
     for res in resources:
         if "/admin" in res:
+            observed_tb.add("TB-01")
             for role in observed_roles:
                 if role != "admin" and matrix[res][role]["verdict"] in {"ALLOWED", "MIXED"}:
-                    matched_bench.add("NS-02")
+                    flagged_tb.add("TB-01")
                     findings.append(
                         {
                             "id": f"GOLD-ROLE-{hashlib.md5((res + role).encode()).hexdigest()[:6]}",
@@ -411,17 +736,18 @@ def analyze_gold_session(
                             "title": f"Privilege boundary leak: '{role}' allowed on {res}",
                             "severity": "critical",
                             "status": "Verified",
-                            "category": "Role Boundary",
+                            "category": "Privilege Isolation",
                             "resource": res,
-                            "description": f"Role '{role}' received HTTP 2xx on administrative resource {res} (statuses {matrix[res][role]['statuses']}).",
+                            "description": f"Role '{role}' received {matrix[res][role]['statuses']} on administrative resource {res}.",
                             "evidenceIds": matrix[res][role]["evidenceIds"],
-                            "benchmarkId": "NS-02",
+                            "checkId": "TB-01",
                         }
                     )
         if "/seller" in res:
-            for role in ("anonymous", "customer"):
+            observed_tb.add("TB-01")
+            for role in ("anonymous", "authenticated", "customer"):
                 if role in matrix[res] and matrix[res][role]["verdict"] in {"ALLOWED", "MIXED"}:
-                    matched_bench.add("NS-02")
+                    flagged_tb.add("TB-01")
                     findings.append(
                         {
                             "id": f"GOLD-SELLER-{hashlib.md5((res + role).encode()).hexdigest()[:6]}",
@@ -429,94 +755,115 @@ def analyze_gold_session(
                             "title": f"Cross-role access: '{role}' permitted on seller route {res}",
                             "severity": "high",
                             "status": "Verified",
-                            "category": "Role Boundary",
+                            "category": "Privilege Isolation",
                             "resource": res,
-                            "description": f"Non-seller role '{role}' observed accessing {res} without 401/403 denial.",
+                            "description": f"Role '{role}' accessed {res} without a 401/403 denial.",
                             "evidenceIds": matrix[res][role]["evidenceIds"],
-                            "benchmarkId": "NS-02",
+                            "checkId": "TB-01",
                         }
                     )
 
-    # 2. Cross-actor / IDOR pattern (same parameterized /{id} resource accessed by multiple non-admin actors or anonymous)
-    for res in resources:
-        if "{id}" in res and "order" in res:
+        if "{id}" in res:
+            observed_tb.add("TB-02")
             non_admin_ok = [e for e in sanitized_events if e["resource"] == res and e["role"] != "admin" and e["allowed"]]
             actors = {e["actor"] for e in non_admin_ok}
-            if len(actors) >= 2 or any(e["role"] == "anonymous" for e in non_admin_ok) or any("other" in e["note"].lower() or "idor" in e["note"].lower() for e in non_admin_ok):
-                matched_bench.add("NS-01")
+            if len(actors) >= 2 or any(e["role"] == "anonymous" for e in non_admin_ok):
+                flagged_tb.add("TB-02")
                 findings.append(
                     {
-                        "id": "GOLD-IDOR-01",
+                        "id": f"GOLD-IDOR-{hashlib.md5(res.encode()).hexdigest()[:6]}",
                         "source": "GHOSTTRACE",
-                        "title": f"Potential IDOR / missing ownership enforcement on {res}",
+                        "title": f"Potential IDOR / weak object ownership on {res}",
                         "severity": "high",
                         "status": "Observed",
                         "category": "Access Control",
                         "resource": res,
-                        "description": f"Resource {res} returned HTTP 2xx across unprivileged/cross-actor sessions without ownership rejection.",
+                        "description": f"Parameterized route {res} returned HTTP 2xx to anonymous or multiple distinct actors.",
                         "evidenceIds": [e["id"] for e in non_admin_ok[:5]],
-                        "benchmarkId": "NS-01",
+                        "checkId": "TB-02",
                     }
                 )
 
-    # 3. Workflow state skip (checkout without prior cart in same actor)
+        if any(k in res.lower() for k in ("openapi.json", "swagger.json", "/.env", "/.git")):
+            ok_specs = [e for e in sanitized_events if e["resource"] == res and e["allowed"]]
+            if ok_specs:
+                observed_tb.add("TB-05")
+                flagged_tb.add("TB-05")
+                findings.append(
+                    {
+                        "id": f"GOLD-SPEC-{hashlib.md5(res.encode()).hexdigest()[:6]}",
+                        "source": "Passive Crawler",
+                        "title": f"Publicly accessible schema/metadata endpoint {res}",
+                        "severity": "medium",
+                        "status": "Verified",
+                        "category": "Trace & Header Hygiene",
+                        "resource": res,
+                        "description": f"Anonymous request to {res} returned HTTP {ok_specs[0]['status']}, exposing internal API contracts or metadata.",
+                        "evidenceIds": [e["id"] for e in ok_specs],
+                        "checkId": "TB-05",
+                    }
+                )
+
     for wf in syntrix_workflows:
+        if "checkout" in wf["steps"] or "cart" in wf["steps"]:
+            observed_tb.add("TB-03")
         if "checkout" in wf["steps"] and "cart" not in wf["steps"]:
-            matched_bench.add("NS-03")
+            flagged_tb.add("TB-03")
             findings.append(
                 {
-                    "id": f"GOLD-SYN-SKIP-{wf['actor']}",
+                    "id": f"GOLD-SYN-SKIP-{hashlib.md5(wf['actor'].encode()).hexdigest()[:6]}",
                     "source": "SYNTRIX",
                     "title": f"Workflow state skip: '{wf['actor']}' reached checkout without cart",
                     "severity": "high",
                     "status": "Verified",
                     "category": "Workflow Integrity",
                     "resource": "/api/checkout",
-                    "description": f"Actor '{wf['actor']}' transitioned directly to checkout ({' -> '.join(wf['steps'])}) without an observed cart step.",
+                    "description": f"Actor '{wf['actor']}' reached checkout ({' -> '.join(wf['steps'])}) without an observed cart step.",
                     "evidenceIds": wf["eventIds"][:4],
-                    "benchmarkId": "NS-03",
+                    "checkId": "TB-03",
                 }
             )
 
-        # 4. Repeated gift-card redeem
-        redeem_evs = [e for e in sanitized_events if e["actor"] == wf["actor"] and e["step"] == "gift_card_redeem" and e["allowed"]]
-        if len(redeem_evs) >= 2:
-            matched_bench.add("NS-04")
+        redeem_evs = [e for e in sanitized_events if e["actor"] == wf["actor"] and e["step"] == "gift_card_redeem"]
+        if redeem_evs:
+            observed_tb.add("TB-04")
+        redeem_ok = [e for e in redeem_evs if e["allowed"]]
+        if len(redeem_ok) >= 2:
+            flagged_tb.add("TB-04")
             findings.append(
                 {
-                    "id": f"GOLD-SYN-REDEEM-{wf['actor']}",
+                    "id": f"GOLD-SYN-REDEEM-{hashlib.md5(wf['actor'].encode()).hexdigest()[:6]}",
                     "source": "SYNTRIX",
-                    "title": f"Repeated gift-card / coupon redemption ({len(redeem_evs)}×) by '{wf['actor']}'",
+                    "title": f"Repeated redemption ({len(redeem_ok)}×) by '{wf['actor']}'",
                     "severity": "high",
                     "status": "Verified",
                     "category": "Business Logic",
-                    "resource": redeem_evs[0]["resource"],
-                    "description": f"Observed {len(redeem_evs)} successful gift-card redemptions in sequence without idempotency rejection.",
-                    "evidenceIds": [e["id"] for e in redeem_evs],
-                    "benchmarkId": "NS-04",
+                    "resource": redeem_ok[0]["resource"],
+                    "description": f"Observed {len(redeem_ok)} successful redemptions in sequence without idempotency rejection.",
+                    "evidenceIds": [e["id"] for e in redeem_ok],
+                    "checkId": "TB-04",
                 }
             )
 
-    # 5. Sensitive field hygiene in recorded payloads
     leaky = [e for e in sanitized_events if e["rawHadSensitiveData"]]
+    observed_tb.add("TB-05")
     if leaky:
-        matched_bench.add("NS-05")
+        flagged_tb.add("TB-05")
         findings.append(
             {
                 "id": "GOLD-HYGIENE-01",
                 "source": "Observer Sanitizer",
-                "title": f"Sensitive auth/PII fields stripped from {len(leaky)} trace event(s)",
+                "title": f"Sensitive auth/PII values stripped from {len(leaky)} event(s)",
                 "severity": "medium",
                 "status": "Verified",
-                "category": "Data Hygiene",
+                "category": "Trace & Header Hygiene",
                 "resource": leaky[0]["resource"],
-                "description": f"Sanitizer masked {redaction_stats['secrets']} secret/cookie field(s), {redaction_stats['tokens']} token(s), and {redaction_stats['emails']} email(s) prior to persistence.",
+                "description": f"Sanitizer masked {redaction_stats['secrets']} secret field(s), {redaction_stats['tokens']} token(s), and {redaction_stats['emails']} email(s) before modeling.",
                 "evidenceIds": [e["id"] for e in leaky[:5]],
-                "benchmarkId": "NS-05",
+                "checkId": "TB-05",
             }
         )
 
-    # Merge any imported external tool findings
     imported = _parse_external_findings(external_findings_raw, redaction_stats)
     findings.extend(imported)
 
@@ -548,7 +895,6 @@ def analyze_gold_session(
             _add_node(f"res:{f['resource']}", f["resource"], "resource")
             edges.append({"from": f"find:{f['id']}", "to": f"res:{f['resource']}", "label": f["severity"]})
 
-    # Dedupe edges
     uniq_edges = []
     seen_edges: set[tuple[str, str, str]] = set()
     for ed in edges:
@@ -557,26 +903,44 @@ def analyze_gold_session(
             seen_edges.add(k)
             uniq_edges.append(ed)
 
-    # ---------- Benchmark Score ----------
-    bench_results = [
-        {**b, "detected": b["id"] in matched_bench}
-        for b in NORTHSTAR_BENCHMARK_CATALOG
-    ]
-    bench_score = round((len(matched_bench) / len(NORTHSTAR_BENCHMARK_CATALOG)) * 100)
+    # ---------- Trust-Boundary Coverage & Hygiene Scorecard ----------
+    score_items = []
+    passed_count = 0
+    flagged_count = 0
+    for chk in TRUST_BOUNDARY_CHECKS:
+        cid = chk["id"]
+        if cid in flagged_tb:
+            verdict = "FLAGGED"
+            flagged_count += 1
+        elif cid in observed_tb:
+            verdict = "PASS"
+            passed_count += 1
+        else:
+            verdict = "UNOBSERVED"
+        score_items.append({**chk, "status": verdict})
+
+    # Hygiene posture score (starts at 100, deducts for real boundary flags observed)
+    deduction = sum(25 if f["severity"] == "critical" else 15 if f["severity"] == "high" else 5 for f in findings)
+    hygiene_score = max(0, 100 - deduction)
+
+    ai_summary = await _synthesize_gemini_reasoning(effective_target, len(sanitized_events), observed_roles, findings)
 
     # ---------- Multi-Format Exports (Markdown, HTML, CSV) ----------
     md_lines = [
-        f"# Red-Gold Behavioral & Access-Boundary Report — `{target_name}`",
+        f"# Red-Gold Behavioral & Trust-Boundary Report — `{effective_target}`",
         "",
+        f"- **Input Mode:** {'Live Public URL Crawl' if input_mode == 'url' else 'HTTP Trace / HAR / Access Log'}",
         f"- **Events Observed & Sanitized:** {len(sanitized_events)}",
         f"- **Redactions Applied:** {sum(redaction_stats.values())} ({redaction_stats})",
         f"- **SYNTRIX Workflows:** {len(syntrix_workflows)} · **Candidate Rules:** {len(candidate_rules)}",
         f"- **GHOSTTRACE Roles:** {', '.join(observed_roles)} · **Resources:** {len(resources)}",
-        f"- **Northstar Benchmark Score:** {bench_score}% ({len(matched_bench)}/{len(NORTHSTAR_BENCHMARK_CATALOG)})",
+        f"- **Trust-Boundary Posture Score:** {hygiene_score}/100 ({flagged_count} flagged, {passed_count} passed)",
         "",
         "## Findings",
         "",
     ]
+    if not findings:
+        md_lines.append("- No trust-boundary violations or trace leaks flagged across the observed session.")
     for f in findings:
         md_lines.append(f"- **[{f['severity'].upper()} · {f['status']}] {f['title']}** (`{f['source']}` @ `{f['resource']}`): {f['description']}")
     md_report = "\n".join(md_lines)
@@ -597,14 +961,15 @@ def analyze_gold_session(
         f"<style>body{{font-family:system-ui,sans-serif;background:#09090b;color:#e4e4e7;padding:32px}}"
         f"table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #27272a;padding:8px;text-align:left;font-size:13px}}"
         f"th{{background:#18181b;color:#f87171}}</style></head><body>"
-        f"<h1>Red-Gold Report — {html.escape(target_name)}</h1>"
-        f"<p>Events: {len(sanitized_events)} · Benchmark Coverage: {bench_score}%</p>"
+        f"<h1>Red-Gold Report — {html.escape(effective_target)}</h1>"
+        f"<p>Events: {len(sanitized_events)} · Posture Score: {hygiene_score}/100</p>"
         f"<table><thead><tr><th>ID</th><th>Severity</th><th>Status</th><th>Resource</th><th>Title</th></tr></thead>"
-        f"<tbody>{html_rows}</tbody></table></body></html>"
+        f"<tbody>{html_rows or '<tr><td colspan=5>No violations flagged.</td></tr>'}</tbody></table></body></html>"
     )
 
     return {
-        "target": target_name,
+        "target": effective_target,
+        "inputMode": input_mode,
         "sanitization": {
             "eventCount": len(sanitized_events),
             **redaction_stats,
@@ -626,11 +991,13 @@ def analyze_gold_session(
             "edges": uniq_edges,
         },
         "findings": findings,
-        "benchmark": {
-            "score": bench_score,
-            "detectedCount": len(matched_bench),
-            "totalScenarios": len(NORTHSTAR_BENCHMARK_CATALOG),
-            "scenarios": bench_results,
+        "aiSummary": ai_summary,
+        "scorecard": {
+            "score": hygiene_score,
+            "passedCount": passed_count,
+            "flaggedCount": flagged_count,
+            "totalChecks": len(TRUST_BOUNDARY_CHECKS),
+            "checks": score_items,
         },
         "exports": {
             "markdown": md_report,

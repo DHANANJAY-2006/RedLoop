@@ -59,9 +59,9 @@ const MODULES: {
     description:
       "Multi-format forensic artifact ingestion with SHA-256 chain of custody, chronological timeline reconstruction, MITRE ATT&CK correlation, behavioral outlier detection, and RAG Q&A.",
     highlights: [
-      "Parses LOG, JSON, CSV, Windows .REG, XML & binary .PCAP",
-      "Multi-stage attack chains & 21 MITRE ATT&CK rules",
-      "Threat IOC reputation board, editable reports & Case Copilot",
+      "Parses LOG, JSON, CSV, .REG, XML, .PCAP & .PCAPNG",
+      "Real Shodan InternetDB & MalwareBazaar threat lookups",
+      "21 MITRE ATT&CK rules, forensic reports & Case Copilot",
     ],
     cta: "Launch Red-Eye →",
   },
@@ -73,11 +73,11 @@ const MODULES: {
     live: true,
     screenTag: "gold · syntrix + ghosttrace",
     description:
-      "Sanitizes HTTP traces, connects requests into SYNTRIX stateful workflows, maps GHOSTTRACE role-vs-resource permissions into one graph, and runs passive verification against Northstar scenarios.",
+      "Crawls live public URLs or ingests HAR/access logs, strips credentials/PII, connects requests into SYNTRIX stateful workflows, maps GHOSTTRACE role permissions, and scores trust boundaries.",
     highlights: [
-      "Observer Sanitizer strips tokens, cookies, passwords & emails",
+      "Live public URL crawler + real HAR / Nginx log sanitizer",
       "SYNTRIX workflows + GHOSTTRACE Role × Resource access matrix",
-      "Unified Intelligence Graph, tool import & JSON/MD/HTML/CSV exports",
+      "Unified Intelligence Graph, SARIF/Burp import & 4-format export",
     ],
     cta: "Launch Red-Gold →",
   },

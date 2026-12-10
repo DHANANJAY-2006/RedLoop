@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { API_BASE } from "@/lib/useCampaign";
 import { RevealSection } from "./RevealSection";
 
@@ -78,18 +78,18 @@ const MODES: ModeMeta[] = [
     pillars: [
       {
         title: "Secrets & Keys",
-        detail: "Detects AWS IAM keys (AKIA...), PEM private keys, and hardcoded tokens/passwords.",
+        detail: "Detects AWS IAM keys, GitHub/OpenAI/Slack tokens, PEM private keys, and hardcoded secrets.",
       },
       {
-        title: "Injection & RCE Sinks",
-        detail: "Flags SQL f-strings/concatenation, eval(), shell=True commands, pickle/yaml.load, and path traversal.",
+        title: "Injection, SSRF & JWT Sinks",
+        detail: "Flags SQL f-strings/concatenation, eval(), shell commands, SSRF, JWT verify=False, and prototype pollution.",
       },
       {
-        title: "Depth & Focus Controls",
-        detail: "Tune scan depth (basic / major / deep) and focus (breach vs bug) with CWE mapping.",
+        title: "Multi-File Upload & Filters",
+        detail: "Drop multiple source files at once and tune depth (basic / major / deep) and focus with CWE mapping.",
       },
     ],
-    quickLabel: "Run Code Audit on Sample",
+    quickLabel: "Start Code Audit",
   },
   {
     id: "dependencies",
@@ -97,11 +97,11 @@ const MODES: ModeMeta[] = [
     badge: "OSV",
     headline: "Supply-Chain CVE Matching & Noise Triage",
     summary:
-      "Parses npm (package.json) and Python (requirements.txt) manifests, queries OSV.dev in batch, scores supply-chain risk, and surfaces upgrade versions.",
+      "Parses package.json, package-lock.json, requirements.txt, go.mod, and Cargo.toml manifests, queries live OSV.dev advisories, and resolves CVE aliases and fixed upgrade paths.",
     pillars: [
       {
-        title: "Live OSV.dev Lookup",
-        detail: "Queries OSV batch API across parsed package names and versions to catch known advisories.",
+        title: "Live OSV.dev CVE Enrichment",
+        detail: "Queries OSV batch and vulnerability detail APIs across npm, PyPI, Go, and Cargo dependencies.",
       },
       {
         title: "Actionable Noise Triage",
@@ -112,90 +112,63 @@ const MODES: ModeMeta[] = [
         detail: "Generates a downloadable CycloneDX 1.5 bill of materials with purl identifiers and fix versions.",
       },
     ],
-    quickLabel: "Run OSV Scan on Sample",
+    quickLabel: "Scan Manifest",
   },
   {
     id: "url",
     name: "Live Probe",
     badge: "HTTP",
-    headline: "Blackbox HTTP & Smoke Security Probing",
+    headline: "Blackbox HTTP, TLS & Header Security Probing",
     summary:
-      "Probes live web endpoints for missing browser security headers, CORS misconfigurations, exposed dotfiles, and error leaks — with built-in SSRF protection.",
+      "Probes real public https:// endpoints for TLS certificate validity/expiry, missing browser security headers, insecure Set-Cookie flags, CORS reflection, and exposed metadata paths — with strict SSRF protection.",
     pillars: [
+      {
+        title: "TLS Certificate & Cookies",
+        detail: "Verifies X.509 certificate expiration/chain and checks Set-Cookie HttpOnly, Secure, and SameSite flags.",
+      },
       {
         title: "Headers & CORS Reflection",
         detail: "Audits HSTS, CSP, X-Frame-Options, nosniff, and untrusted Origin reflection with credentials.",
       },
       {
-        title: "Exposed Paths & Error Leaks",
-        detail: "Checks /.env, /.git/config, /openapi.json, /robots.txt, and malformed-input 500 tracebacks.",
-      },
-      {
-        title: "SSRF Guard + Sandbox (/t)",
-        detail: "Blocks private/loopback/link-local IPs on external URLs, or safely probes RedLoop's /t target.",
+        title: "Exposed Paths & SSRF Guard",
+        detail: "Probes /.env, /.git/config, /openapi.json, /swagger.json while blocking private/loopback networks.",
       },
     ],
-    quickLabel: "Probe Internal Sandbox (/t)",
+    quickLabel: "Probe Live URL",
   },
   {
     id: "github",
     name: "GitHub Audit",
     badge: "POSTURE",
-    headline: "Repository Posture & CI Workflow Audit",
+    headline: "Repository Posture, Manifest CVEs & CI Workflow Audit",
     summary:
-      "Inspects public GitHub repositories for security configuration gaps, secret scanning status, and risky patterns inside .github/workflows YAML files.",
+      "Audits any public or private (via optional token) GitHub repository for repository posture, dependency CVEs via OSV.dev, and risky .github/workflows YAML patterns.",
     pillars: [
       {
-        title: "Repo & Secret Posture",
-        detail: "Reviews visibility, archive state, default branch metadata, and secret scanning enablement.",
+        title: "Repo Posture & Secret Alerts",
+        detail: "Reviews visibility, security features, private-repo access (with optional PAT), and workflow permissions.",
       },
       {
-        title: "Actions CI Risks",
-        detail: "Detects pull_request_target triggers, unpinned @main/@master actions, and curl-pipe-shell.",
+        title: "Actions CI & Supply Chain",
+        detail: "Detects pull_request_target triggers, unpinned @main actions, curl-pipe-shell, plus live manifest CVEs.",
       },
       {
         title: "SARIF & OpenVEX Ready",
-        detail: "Exports posture findings directly into SARIF 2.1.0, OpenVEX statements, and Markdown briefs.",
+        detail: "Exports posture and dependency findings directly into SARIF 2.1.0, OpenVEX statements, and Markdown briefs.",
       },
     ],
-    quickLabel: "Audit pallets/flask Repo",
+    quickLabel: "Audit GitHub Repo",
   },
 ];
 
-const CODE_SAMPLE = `import os, sqlite3, yaml
+type CodeFileItem = { path: string; content: string };
 
-AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
-
-def login(username, password):
-    query = f"SELECT * FROM users WHERE username = '{username}' AND password = '{password}'"
-    return sqlite3.connect(":memory:").execute(query).fetchone()
-
-def load_config(raw_yaml, name):
-    path = os.path.join("/app/files", name)
-    cfg = yaml.load(raw_yaml)
-    return open(path).read(), cfg
-`;
-
-const PKG_SAMPLE = `{
-  "name": "demo-webapp",
-  "version": "1.0.0",
-  "dependencies": {
-    "lodash": "4.17.20",
-    "axios": "0.21.1",
-    "minimist": "1.2.5"
-  }
-}`;
-
-const REQ_SAMPLE = `flask==2.0.1
-pyyaml==5.3.1
-requests==2.25.0
-`;
-
-const DEFAULT_INPUTS: Record<ShieldMode, { input: string; filename: string }> = {
-  code: { input: CODE_SAMPLE, filename: "app.py" },
-  dependencies: { input: PKG_SAMPLE, filename: "package.json" },
-  url: { input: "sandbox", filename: "target" },
-  github: { input: "pallets/flask", filename: "repo" },
+const EMPTY_INPUTS: Record<ShieldMode, { input: string; filename: string }> = {
+  code: { input: "", filename: "app.py" },
+  dependencies: { input: "", filename: "package.json" },
+  url: { input: "", filename: "target" },
+  github: { input: "", filename: "repo" },
 };
 
 const SEVERITY_BADGE: Record<ShieldFinding["severity"], string> = {
@@ -215,9 +188,13 @@ const SEVERITY_BAR: Record<ShieldFinding["severity"], string> = {
 };
 
 export function RedShield() {
+  const codeFileInputRef = useRef<HTMLInputElement>(null);
+  const manifestInputRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<ShieldMode>("code");
   const [inputs, setInputs] =
-    useState<Record<ShieldMode, { input: string; filename: string }>>(DEFAULT_INPUTS);
+    useState<Record<ShieldMode, { input: string; filename: string }>>(EMPTY_INPUTS);
+  const [codeFiles, setCodeFiles] = useState<CodeFileItem[]>([]);
+  const [githubToken, setGithubToken] = useState("");
   const [depth, setDepth] = useState<Depth>("deep");
   const [focus, setFocus] = useState<Focus>("all");
   const [failOn, setFailOn] = useState<FailOn>("high");
@@ -239,6 +216,28 @@ export function RedShield() {
   const current = inputs[mode];
   const result = resultsByMode[mode] ?? null;
   const baseline = baselineByMode[mode] ?? [];
+  const hasReadyInput =
+    mode === "code" ? Boolean(current.input.trim() || codeFiles.length > 0) : Boolean(current.input.trim());
+
+  const handleCodeFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const loaded: CodeFileItem[] = [];
+    for (const f of Array.from(fileList).slice(0, 25)) {
+      const txt = await f.text();
+      loaded.push({ path: f.name, content: txt });
+    }
+    setCodeFiles((prev) => {
+      const map = new Map(prev.map((x) => [x.path, x]));
+      for (const item of loaded) map.set(item.path, item);
+      return Array.from(map.values());
+    });
+  };
+
+  const handleManifestFile = async (file: File | undefined) => {
+    if (!file) return;
+    const txt = await file.text();
+    updateCurrent({ filename: file.name, input: txt });
+  };
 
   const updateCurrent = (patch: Partial<{ input: string; filename: string }>) => {
     setInputs((prev) => ({
@@ -258,7 +257,7 @@ export function RedShield() {
   };
 
   const runScan = async () => {
-    if (!current.input.trim()) return;
+    if (!hasReadyInput) return;
 
     setLoading(true);
     setError(null);
@@ -270,6 +269,8 @@ export function RedShield() {
           mode,
           input: current.input,
           filename: current.filename,
+          files: mode === "code" && codeFiles.length > 0 ? codeFiles : undefined,
+          github_token: mode === "github" && githubToken.trim() ? githubToken.trim() : undefined,
           depth,
           focus,
           fail_on: failOn,
@@ -452,7 +453,7 @@ export function RedShield() {
 
             <button
               onClick={runScan}
-              disabled={loading || !current.input.trim()}
+              disabled={loading || !hasReadyInput}
               className="px-5 py-1.5 rounded-full text-xs md:text-sm font-semibold bg-red-600 hover:bg-red-500 text-white shadow-[0_0_28px_-6px_rgba(239,68,68,0.85)] disabled:opacity-50 transition-all"
             >
               {loading ? "Scanning..." : `Run ${activeMeta.name} →`}
@@ -472,98 +473,132 @@ export function RedShield() {
                     value={current.filename}
                     onChange={(e) => updateCurrent({ filename: e.target.value })}
                     placeholder={mode === "code" ? "app.py" : "package.json"}
-                    className="rounded border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none w-44"
+                    className="rounded border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none w-48"
                   />
                 )}
                 {mode === "url" && (
                   <span className="text-zinc-400 font-mono text-[11px]">
-                    Enter http(s):// URL or &quot;sandbox&quot; for internal /t target
+                    Enter a public https:// endpoint (SSRF-guarded)
                   </span>
                 )}
                 {mode === "github" && (
                   <span className="text-zinc-400 font-mono text-[11px]">
-                    Public repository slug or GitHub URL
+                    Repository slug or full https://github.com/owner/repo URL
                   </span>
                 )}
               </div>
 
-              <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
                 {mode === "code" && (
-                  <PresetBtn
-                    label="Load Vulnerable Sample"
-                    onClick={() =>
-                      updateCurrent({ input: CODE_SAMPLE, filename: "app.py" })
-                    }
-                  />
-                )}
-                {mode === "dependencies" && (
                   <>
-                    <PresetBtn
-                      label="package.json sample"
-                      onClick={() =>
-                        updateCurrent({
-                          input: PKG_SAMPLE,
-                          filename: "package.json",
-                        })
-                      }
-                    />
-                    <PresetBtn
-                      label="requirements.txt sample"
-                      onClick={() =>
-                        updateCurrent({
-                          input: REQ_SAMPLE,
-                          filename: "requirements.txt",
-                        })
-                      }
+                    <button
+                      type="button"
+                      onClick={() => codeFileInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded border border-zinc-700 bg-zinc-900/70 hover:border-red-500/60 text-zinc-200 transition-colors"
+                    >
+                      + Upload Source Files ({codeFiles.length})
+                    </button>
+                    <input
+                      ref={codeFileInputRef}
+                      type="file"
+                      multiple
+                      accept=".py,.js,.ts,.tsx,.jsx,.go,.rs,.sh,.yml,.yaml,.json,.env,.rb,.php,.java"
+                      className="hidden"
+                      onChange={(e) => handleCodeFiles(e.target.files)}
                     />
                   </>
                 )}
-                {mode === "url" && (
-                  <PresetBtn
-                    label="Internal Sandbox (/t)"
-                    onClick={() => updateCurrent({ input: "sandbox" })}
-                  />
-                )}
-                {mode === "github" && (
+                {mode === "dependencies" && (
                   <>
-                    <PresetBtn
-                      label="pallets/flask"
-                      onClick={() => updateCurrent({ input: "pallets/flask" })}
-                    />
-                    <PresetBtn
-                      label="DHANANJAY-2006/RedLoop"
-                      onClick={() =>
-                        updateCurrent({ input: "DHANANJAY-2006/RedLoop" })
-                      }
+                    <button
+                      type="button"
+                      onClick={() => manifestInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded border border-zinc-700 bg-zinc-900/70 hover:border-red-500/60 text-zinc-200 transition-colors"
+                    >
+                      + Upload Manifest File
+                    </button>
+                    <input
+                      ref={manifestInputRef}
+                      type="file"
+                      accept=".json,.txt,.mod,.toml"
+                      className="hidden"
+                      onChange={(e) => handleManifestFile(e.target.files?.[0])}
                     />
                   </>
                 )}
               </div>
             </div>
 
+            {mode === "code" && codeFiles.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {codeFiles.map((f) => (
+                  <span
+                    key={f.path}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/10 font-mono text-[11px] text-red-200"
+                  >
+                    {f.path}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCodeFiles((prev) => prev.filter((x) => x.path !== f.path))
+                      }
+                      className="text-red-300/70 hover:text-white"
+                      aria-label={`Remove ${f.path}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
             {mode === "code" || mode === "dependencies" ? (
-              <textarea
-                value={current.input}
-                onChange={(e) => updateCurrent({ input: e.target.value })}
-                spellCheck={false}
-                rows={7}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
-                placeholder={
-                  mode === "code"
-                    ? "Paste source code to scan..."
-                    : "Paste package.json or requirements.txt..."
-                }
-              />
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={async (e) => {
+                  e.preventDefault();
+                  if (mode === "code") {
+                    await handleCodeFiles(e.dataTransfer.files);
+                  } else {
+                    await handleManifestFile(e.dataTransfer.files?.[0]);
+                  }
+                }}
+              >
+                <textarea
+                  value={current.input}
+                  onChange={(e) => updateCurrent({ input: e.target.value })}
+                  spellCheck={false}
+                  rows={7}
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
+                  placeholder={
+                    mode === "code"
+                      ? "Drag & drop source files here, or paste code directly..."
+                      : "Drag & drop package.json / package-lock.json / requirements.txt / go.mod / Cargo.toml, or paste manifest contents..."
+                  }
+                />
+              </div>
+            ) : mode === "github" ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <input
+                  value={current.input}
+                  onChange={(e) => updateCurrent({ input: e.target.value })}
+                  className="md:col-span-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3.5 py-2.5 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
+                  placeholder="owner/repo or https://github.com/owner/repo"
+                />
+                <input
+                  type="password"
+                  value={githubToken}
+                  onChange={(e) => setGithubToken(e.target.value)}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-3.5 py-2.5 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
+                  placeholder="Optional GitHub PAT (not saved)"
+                />
+              </div>
             ) : (
               <input
                 value={current.input}
                 onChange={(e) => updateCurrent({ input: e.target.value })}
                 className="w-full rounded-lg border border-zinc-800 bg-zinc-900/70 px-3.5 py-2.5 font-mono text-xs text-zinc-200 focus:border-red-500/60 focus:outline-none"
-                placeholder={
-                  mode === "url"
-                    ? "https://example.com or sandbox"
-                    : "owner/repo or https://github.com/owner/repo"
-                }
+                placeholder="https://example.com"
               />
             )}
           </div>
@@ -597,10 +632,10 @@ export function RedShield() {
 
             <button
               onClick={runScan}
-              disabled={loading || !current.input.trim()}
-              className="px-4 py-2 rounded-full text-xs font-semibold border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 text-red-200 transition-colors"
+              disabled={loading || !hasReadyInput}
+              className="px-4 py-2 rounded-full text-xs font-semibold border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 disabled:opacity-40 text-red-200 transition-colors"
             >
-              {activeMeta.quickLabel} →
+              {loading ? "Scanning..." : hasReadyInput ? `${activeMeta.quickLabel} →` : "Provide Input Above"}
             </button>
           </div>
 
@@ -955,23 +990,6 @@ export function RedShield() {
         </RevealSection>
       </section>
     </div>
-  );
-}
-
-function PresetBtn({
-  label,
-  onClick,
-}: {
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className="px-2 py-0.5 rounded border border-zinc-800 bg-zinc-900/60 hover:border-red-500/50 text-zinc-400 hover:text-red-200 transition-colors"
-    >
-      {label}
-    </button>
   );
 }
 

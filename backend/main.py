@@ -101,8 +101,10 @@ async def run_sse(technique: str, request: Request) -> EventSourceResponse:
 
 class ShieldScanRequest(BaseModel):
     mode: str = Field(..., pattern="^(code|dependencies|url|github)$")
-    input: str = Field(..., min_length=1, max_length=100_000)
+    input: str = Field("", max_length=200_000)
     filename: str = "snippet.py"
+    files: list[dict[str, str]] | None = None
+    github_token: str | None = None
     depth: str = Field("deep", pattern="^(basic|major|deep)$")
     focus: str = Field("all", pattern="^(all|breach|bug)$")
     fail_on: str = Field("high", pattern="^(critical|high|medium|low|none)$")
@@ -119,16 +121,23 @@ async def shield_scan(payload: ShieldScanRequest) -> JSONResponse:
                 filename=payload.filename or "snippet.py",
                 depth=payload.depth,
                 focus=payload.focus,
+                files=payload.files,
             )
         elif payload.mode == "dependencies":
+            if not payload.input.strip():
+                raise ValueError("Paste or upload a package.json, package-lock.json, requirements.txt, go.mod, or Cargo.toml manifest.")
             raw = await scan_dependencies(
                 payload.input,
                 manifest_name=payload.filename or "package.json",
             )
         elif payload.mode == "url":
-            raw = await scan_url(payload.input, asgi_app=app)
+            if not payload.input.strip():
+                raise ValueError("Enter a public https:// target URL to probe.")
+            raw = await scan_url(payload.input)
         else:
-            raw = await scan_github(payload.input)
+            if not payload.input.strip():
+                raise ValueError("Enter a GitHub repository (owner/repo or https://github.com/owner/repo).")
+            raw = await scan_github(payload.input, github_token=payload.github_token)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -178,6 +187,8 @@ class EyeAnalyzeRequest(BaseModel):
     filename: str = "evidence.log"
     content: str | None = None
     content_base64: str | None = None
+    files: list[dict[str, str]] | None = None
+    abuseipdb_key: str | None = None
 
 
 class EyeReportRequest(BaseModel):
@@ -190,12 +201,14 @@ class EyeChatRequest(BaseModel):
 
 
 @app.post("/api/eye/analyze")
-def eye_analyze(payload: EyeAnalyzeRequest) -> JSONResponse:
+async def eye_analyze(payload: EyeAnalyzeRequest) -> JSONResponse:
     try:
-        result = analyze_evidence(
+        result = await analyze_evidence(
             filename=payload.filename or "evidence.log",
             content=payload.content,
             content_base64=payload.content_base64,
+            files=payload.files,
+            abuseipdb_key=payload.abuseipdb_key,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -215,17 +228,21 @@ async def eye_chat(payload: EyeChatRequest) -> JSONResponse:
 
 
 class GoldAnalyzeRequest(BaseModel):
-    target_name: str = "Northstar Market (http://127.0.0.1:4173)"
-    raw_trace: str = Field(..., min_length=1, max_length=200_000)
+    target_name: str = ""
+    input_mode: str = Field("trace", pattern="^(trace|url)$")
+    raw_trace: str = Field("", max_length=400_000)
+    target_url: str = ""
     external_findings_raw: str | None = None
 
 
 @app.post("/api/gold/analyze")
-def gold_analyze(payload: GoldAnalyzeRequest) -> JSONResponse:
+async def gold_analyze(payload: GoldAnalyzeRequest) -> JSONResponse:
     try:
-        result = analyze_gold_session(
-            target_name=payload.target_name or "Northstar Market",
+        result = await analyze_gold_session(
+            target_name=payload.target_name,
+            input_mode=payload.input_mode,
             raw_trace=payload.raw_trace,
+            target_url=payload.target_url,
             external_findings_raw=payload.external_findings_raw,
         )
     except ValueError as exc:
