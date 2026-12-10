@@ -48,7 +48,7 @@ void main() {
   vec2 uv = gl_FragCoord.xy / u_res.xy;
   vec2 p  = (gl_FragCoord.xy - 0.5 * u_res.xy) / min(u_res.x, u_res.y);
 
-  float t = u_time * 0.06 * u_motion;
+  float t = u_time * 0.14 * u_motion;
 
   // Domain-warped fbm — gives the slow drifting blob look.
   vec2 q = vec2(fbm(p * 1.4 + vec2(0.0, t)),
@@ -64,9 +64,9 @@ void main() {
   vec3 col = mix(cDeepRed, cCrimson, smoothstep(0.30, 0.70, n));
   col = mix(col, cRed, smoothstep(0.62, 0.92, n) * 0.58);
 
-  // Mix toward zinc-950 base so it never overpowers UI.
+  // Mix toward zinc-950 base so it stays subtle while visibly drifting.
   vec3 base = vec3(0.035, 0.035, 0.043);
-  col = mix(base, col, 0.55);
+  col = mix(base, col, 0.62);
 
   // Radial vignette — darkens edges, brightens center.
   float v = smoothstep(1.15, 0.25, length(p));
