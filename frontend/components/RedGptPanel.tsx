@@ -3,14 +3,14 @@
 export function RedGptPanel({
   onNavigate,
 }: {
-  onNavigate: (tab: "arena" | "shield") => void;
+  onNavigate: (view: "home" | "arena" | "shield" | "eye") => void;
 }) {
   return (
     <div className="flex-1 flex items-center justify-center py-8">
       <div className="pl-fade-rise w-full max-w-xl rounded-lg border border-zinc-800 bg-zinc-950/60 overflow-hidden shadow-[0_0_40px_-14px_rgba(239,68,68,0.35)]">
         <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-800 bg-zinc-900/60">
           <div className="flex items-center gap-2">
-            <span className="font-mono text-[10px] text-zinc-600">00</span>
+            <span className="font-mono text-[10px] text-zinc-600">04</span>
             <span className="text-xs font-semibold uppercase tracking-widest text-red-400">
               Red-GPT
             </span>
@@ -34,15 +34,14 @@ export function RedGptPanel({
           </h2>
 
           <p className="text-sm text-zinc-400 leading-relaxed">
-            This workspace will host an interactive offensive-security copilot
-            for threat modeling, payload analysis, and detection engineering
-            workflows inside RedLoop.
+            This workspace will provide a conversational security &amp;
+            detection-engineering assistant for analyzing findings, tuning Sigma
+            rules, and guiding remediation inside authorized RedLoop workflows.
           </p>
 
           <div className="rounded border border-zinc-800/80 bg-zinc-900/50 px-3 py-2.5 font-mono text-xs text-zinc-500">
-            status: <span className="text-red-400">coming_soon</span> · while
-            it&apos;s in progress, explore live simulations or run security
-            audits below.
+            status: <span className="text-red-400">coming_soon</span> · explore
+            the active modules below in the meantime.
           </div>
 
           <div className="pt-2 flex flex-wrap gap-2.5">
@@ -57,6 +56,12 @@ export function RedGptPanel({
               className="px-4 py-2 rounded-full text-xs font-semibold border border-zinc-700 bg-zinc-900/70 hover:border-red-500/60 hover:text-red-200 text-zinc-200 transition-all"
             >
               Open Red-Shield →
+            </button>
+            <button
+              onClick={() => onNavigate("eye")}
+              className="px-4 py-2 rounded-full text-xs font-semibold border border-zinc-700 bg-zinc-900/70 hover:border-red-500/60 hover:text-red-200 text-zinc-200 transition-all"
+            >
+              Open Red-Eye →
             </button>
           </div>
         </div>
