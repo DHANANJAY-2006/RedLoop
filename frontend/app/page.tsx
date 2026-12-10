@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AppView, HomeShowcase } from "@/components/HomeShowcase";
 import { LiveConsole } from "@/components/LiveConsole";
 import { RedEye } from "@/components/RedEye";
+import { RedGold } from "@/components/RedGold";
 import { RedGptPanel } from "@/components/RedGptPanel";
 import { RedShield } from "@/components/RedShield";
 import { RevealSection } from "@/components/RevealSection";
@@ -12,6 +13,7 @@ const VIEW_LABELS: Record<Exclude<AppView, "home">, string> = {
   arena: "Red-Arena · Autonomous Purple Teaming",
   shield: "Red-Shield · AppSec Posture & Evidence",
   eye: "Red-Eye · Digital Forensics",
+  gold: "Red-Gold · Behavioral Model & Access Boundaries",
   gpt: "Red-GPT · Security Copilot",
 };
 
@@ -74,6 +76,7 @@ export default function Home() {
           )}
           {activeView === "shield" && <RedShield />}
           {activeView === "eye" && <RedEye />}
+          {activeView === "gold" && <RedGold />}
           {activeView === "gpt" && <RedGptPanel onNavigate={setActiveView} />}
         </div>
       </section>

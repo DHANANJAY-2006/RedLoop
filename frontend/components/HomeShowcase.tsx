@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-export type AppView = "home" | "arena" | "shield" | "eye" | "gpt";
+export type AppView = "home" | "arena" | "shield" | "eye" | "gold" | "gpt";
 
 type ModuleId = Exclude<AppView, "home">;
 
@@ -66,8 +66,24 @@ const MODULES: {
     cta: "Launch Red-Eye →",
   },
   {
-    id: "gpt",
+    id: "gold",
     num: "04",
+    name: "Red-Gold",
+    subtitle: "Behavioral Model & Trust Boundaries",
+    live: true,
+    screenTag: "gold · syntrix + ghosttrace",
+    description:
+      "Sanitizes HTTP traces, connects requests into SYNTRIX stateful workflows, maps GHOSTTRACE role-vs-resource permissions into one graph, and runs passive verification against Northstar scenarios.",
+    highlights: [
+      "Observer Sanitizer strips tokens, cookies, passwords & emails",
+      "SYNTRIX workflows + GHOSTTRACE Role × Resource access matrix",
+      "Unified Intelligence Graph, tool import & JSON/MD/HTML/CSV exports",
+    ],
+    cta: "Launch Red-Gold →",
+  },
+  {
+    id: "gpt",
+    num: "05",
     name: "Red-GPT",
     subtitle: "Security & Detection Copilot",
     live: false,
@@ -76,7 +92,7 @@ const MODULES: {
       "Upcoming conversational assistant designed to analyze findings, tune Sigma detection rules, and explain remediation workflows across authorized RedLoop telemetry.",
     highlights: [
       "Currently under construction for future release",
-      "Planned integration across Red-Arena, Red-Shield & Red-Eye",
+      "Planned integration across Arena, Shield, Eye & Gold",
       "Authorized defensive & educational security scope",
     ],
     cta: "View Red-GPT Status →",

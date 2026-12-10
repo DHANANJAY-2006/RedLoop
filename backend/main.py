@@ -20,6 +20,7 @@ from forensics import (
     answer_forensic_question,
     generate_forensic_report,
 )
+from gold import analyze_gold_session
 from logs import log_buffer
 from orchestrator import run_campaign
 from shield import (
@@ -210,4 +211,23 @@ async def eye_report(payload: EyeReportRequest) -> JSONResponse:
 @app.post("/api/eye/chat")
 async def eye_chat(payload: EyeChatRequest) -> JSONResponse:
     result = await answer_forensic_question(payload.question, payload.analysis)
+    return JSONResponse(result)
+
+
+class GoldAnalyzeRequest(BaseModel):
+    target_name: str = "Northstar Market (http://127.0.0.1:4173)"
+    raw_trace: str = Field(..., min_length=1, max_length=200_000)
+    external_findings_raw: str | None = None
+
+
+@app.post("/api/gold/analyze")
+def gold_analyze(payload: GoldAnalyzeRequest) -> JSONResponse:
+    try:
+        result = analyze_gold_session(
+            target_name=payload.target_name or "Northstar Market",
+            raw_trace=payload.raw_trace,
+            external_findings_raw=payload.external_findings_raw,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(result)

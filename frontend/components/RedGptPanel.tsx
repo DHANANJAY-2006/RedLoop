@@ -3,7 +3,7 @@
 export function RedGptPanel({
   onNavigate,
 }: {
-  onNavigate: (view: "home" | "arena" | "shield" | "eye") => void;
+  onNavigate: (view: "home" | "arena" | "shield" | "eye" | "gold") => void;
 }) {
   return (
     <div className="flex-1 flex items-center justify-center py-8">
