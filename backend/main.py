@@ -15,6 +15,11 @@ from fastapi.responses import JSONResponse
 from sse_starlette.sse import EventSourceResponse
 from starlette.middleware.wsgi import WSGIMiddleware
 
+from forensics import (
+    analyze_evidence,
+    answer_forensic_question,
+    generate_forensic_report,
+)
 from logs import log_buffer
 from orchestrator import run_campaign
 from shield import (
@@ -166,3 +171,43 @@ async def shield_scan(payload: ShieldScanRequest) -> JSONResponse:
             "evidence": evidence,
         }
     )
+
+
+class EyeAnalyzeRequest(BaseModel):
+    filename: str = "evidence.log"
+    content: str | None = None
+    content_base64: str | None = None
+
+
+class EyeReportRequest(BaseModel):
+    analysis: dict
+
+
+class EyeChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+    analysis: dict
+
+
+@app.post("/api/eye/analyze")
+def eye_analyze(payload: EyeAnalyzeRequest) -> JSONResponse:
+    try:
+        result = analyze_evidence(
+            filename=payload.filename or "evidence.log",
+            content=payload.content,
+            content_base64=payload.content_base64,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result)
+
+
+@app.post("/api/eye/report")
+async def eye_report(payload: EyeReportRequest) -> JSONResponse:
+    result = await generate_forensic_report(payload.analysis)
+    return JSONResponse(result)
+
+
+@app.post("/api/eye/chat")
+async def eye_chat(payload: EyeChatRequest) -> JSONResponse:
+    result = await answer_forensic_question(payload.question, payload.analysis)
+    return JSONResponse(result)

@@ -2,16 +2,18 @@
 
 import { useState } from "react";
 import { LiveConsole } from "@/components/LiveConsole";
+import { RedEye } from "@/components/RedEye";
 import { RedGptPanel } from "@/components/RedGptPanel";
 import { RedShield } from "@/components/RedShield";
 import { RevealSection } from "@/components/RevealSection";
 
-type SectionTab = "arena" | "gpt" | "shield";
+type SectionTab = "arena" | "gpt" | "shield" | "eye";
 
 const TABS: { id: SectionTab; label: string }[] = [
   { id: "arena", label: "Red-Arena" },
   { id: "gpt", label: "Red-GPT" },
   { id: "shield", label: "Red-Shield" },
+  { id: "eye", label: "Red-Eye" },
 ];
 
 export default function Home() {
@@ -74,6 +76,15 @@ export default function Home() {
                 </h1>
               </>
             )}
+
+            {activeTab === "eye" && (
+              <>
+                <span className="hidden md:inline text-zinc-700">·</span>
+                <h1 className="text-sm md:text-base font-semibold text-zinc-200 pl-fade-rise">
+                  Forensic evidence ingestion, MITRE correlation &amp; RAG triage.
+                </h1>
+              </>
+            )}
           </div>
 
           {activeTab === "arena" && campaignStarted && (
@@ -89,6 +100,7 @@ export default function Home() {
           )}
           {activeTab === "gpt" && <RedGptPanel onNavigate={setActiveTab} />}
           {activeTab === "shield" && <RedShield />}
+          {activeTab === "eye" && <RedEye />}
         </div>
       </section>
 
