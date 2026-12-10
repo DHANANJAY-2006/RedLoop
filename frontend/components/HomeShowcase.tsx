@@ -1,72 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 export type AppView = "home" | "arena" | "shield" | "eye" | "gpt";
 
-type PreviewModule = Exclude<AppView, "home">;
-
-const HERO_PREVIEWS: Record<
-  PreviewModule,
-  {
-    cmd: string;
-    label: string;
-    lines: { tag: string; tone: "rose" | "amber" | "sky" | "emerald" | "zinc"; text: string }[];
-    cta: string;
-  }
-> = {
-  arena: {
-    cmd: "redloop arena --technique sqli --verify",
-    label: "Red-Arena",
-    lines: [
-      { tag: "RED", tone: "rose", text: "POST /t/login  username=admin' OR '1'='1  → 200 OK" },
-      { tag: "TARGET", tone: "amber", text: "record#e685  label=attack  latency=0.48ms" },
-      { tag: "BLUE", tone: "sky", text: "sigma rule emitted: path=/login  body_preview|contains: \"'\"" },
-      { tag: "SCORE", tone: "emerald", text: "TP 4/4 (100%) · FP 0/200 (0.0%) · score 1.00" },
-    ],
-    cta: "Open Red-Arena →",
-  },
-  shield: {
-    cmd: "redloop shield scan --depth deep --gate high",
-    label: "Red-Shield",
-    lines: [
-      { tag: "SAST", tone: "rose", text: "CRITICAL [CWE-798] AWS key hardcoded in app.py:3" },
-      { tag: "OSV", tone: "amber", text: "lodash@4.17.20 matched 3 advisories · fix → 4.17.21" },
-      { tag: "GATE", tone: "rose", text: "Policy FAIL (fail_on=high) · Risk Score 68 / 100" },
-      { tag: "EXPORT", tone: "emerald", text: "SARIF 2.1.0, CycloneDX 1.5 SBOM & OpenVEX ready" },
-    ],
-    cta: "Open Red-Shield →",
-  },
-  eye: {
-    cmd: "redloop eye analyze auth_intrusion.log",
-    label: "Red-Eye",
-    lines: [
-      { tag: "CUSTODY", tone: "emerald", text: "SHA-256 verified · system-log-parser (10 events)" },
-      { tag: "CHAIN", tone: "rose", text: "CORR-BRUTE-SUCCESS → CORR-TRANSFER-AFTER-EXEC [92/100]" },
-      { tag: "MITRE", tone: "sky", text: "T1110 Brute Force · T1059 Bash · T1041 C2 Exfil" },
-      { tag: "IOC", tone: "amber", text: "185.220.101.5 flagged (Tor Exit Node · score 100)" },
-    ],
-    cta: "Open Red-Eye →",
-  },
-  gpt: {
-    cmd: "redloop gpt --status",
-    label: "Red-GPT",
-    lines: [
-      { tag: "INIT", tone: "zinc", text: "Loading RedLoop SecOps Copilot module..." },
-      { tag: "STATUS", tone: "amber", text: "under_construction · release=upcoming" },
-      { tag: "SCOPE", tone: "sky", text: "Sigma rule tuning, IOC triage & remediation assistant" },
-      { tag: "ACTIVE", tone: "emerald", text: "Available now: Red-Arena, Red-Shield, Red-Eye" },
-    ],
-    cta: "View Status →",
-  },
-};
+type ModuleId = Exclude<AppView, "home">;
 
 const MODULES: {
-  id: Exclude<AppView, "home">;
+  id: ModuleId;
   num: string;
   name: string;
   subtitle: string;
   live: boolean;
+  screenTag: string;
   description: string;
   highlights: string[];
   cta: string;
@@ -77,13 +23,15 @@ const MODULES: {
     name: "Red-Arena",
     subtitle: "Autonomous Purple-Team Simulation",
     live: true,
+    screenTag: "arena · live simulation",
     description:
-      "A Red AI agent probes an intentionally vulnerable target while a Blue AI agent reads live access logs and writes a Sigma YAML detection rule graded against 200 benign baseline records.",
+      "A Red AI agent probes a sandboxed vulnerable web app while a Blue AI agent reads live access logs, writes a Sigma YAML detection rule, and an inline verifier scores true and false positives.",
     highlights: [
-      "SQL Injection, Path Traversal & Credential Brute Force campaigns",
-      "Real-time SSE agent reasoning, Sigma syntax highlighting & narrator recap",
+      "SQL Injection, Path Traversal & Credential Brute Force",
+      "Real-time SSE agent stream & Sigma rule syntax highlighting",
+      "Evaluated against 200 benign traffic logs with wizard recap",
     ],
-    cta: "Launch Red-Arena",
+    cta: "Launch Red-Arena →",
   },
   {
     id: "shield",
@@ -91,13 +39,15 @@ const MODULES: {
     name: "Red-Shield",
     subtitle: "AppSec Posture & Release Evidence",
     live: true,
+    screenTag: "shield · appsec gate",
     description:
-      "Pre-release security engine scanning source code, npm/PyPI dependencies via OSV.dev, live HTTP endpoints, and GitHub repositories — enforcing release gates and exporting verifiable artifacts.",
+      "Pre-release security engine scanning source code, npm/PyPI dependencies via OSV.dev, live HTTP endpoints, and GitHub repositories — enforcing policy gates and exporting standard artifacts.",
     highlights: [
-      "Static SAST & secret patterns, OSV.dev CVE noise triage, and SSRF-safe HTTP probes",
-      "Baseline diffing, 0–100 risk score, SARIF 2.1.0, CycloneDX SBOM & OpenVEX exports",
+      "Static SAST & secret patterns with CWE mapping",
+      "OSV.dev CVE matching, noise triage & 0–100 risk score",
+      "SARIF 2.1.0, CycloneDX SBOM, OpenVEX & Fix Brief exports",
     ],
-    cta: "Launch Red-Shield",
+    cta: "Launch Red-Shield →",
   },
   {
     id: "eye",
@@ -105,13 +55,15 @@ const MODULES: {
     name: "Red-Eye",
     subtitle: "Digital Forensics & Incident Reconstruction",
     live: true,
+    screenTag: "eye · forensics lab",
     description:
-      "Multi-format forensic ingestion with SHA-256 chain of custody, chronological timeline reconstruction, MITRE ATT&CK correlation, behavioral outlier detection, and RAG investigation.",
+      "Multi-format forensic artifact ingestion with SHA-256 chain of custody, chronological timeline reconstruction, MITRE ATT&CK correlation, behavioral outlier detection, and RAG Q&A.",
     highlights: [
-      "Parses LOG, JSON, CSV, Windows .REG, XML/EVTX & classic binary .PCAP captures",
-      "21 MITRE ATT&CK rules, IOC reputation intelligence, editable reports & Case Copilot",
+      "Parses LOG, JSON, CSV, Windows .REG, XML & binary .PCAP",
+      "Multi-stage attack chains & 21 MITRE ATT&CK rules",
+      "Threat IOC reputation board, editable reports & Case Copilot",
     ],
-    cta: "Launch Red-Eye",
+    cta: "Launch Red-Eye →",
   },
   {
     id: "gpt",
@@ -119,264 +71,477 @@ const MODULES: {
     name: "Red-GPT",
     subtitle: "Security & Detection Copilot",
     live: false,
+    screenTag: "gpt · under construction",
     description:
-      "Upcoming conversational assistant designed to analyze findings, tune Sigma rules, and explain remediation workflows across authorized RedLoop telemetry.",
+      "Upcoming conversational assistant designed to analyze findings, tune Sigma detection rules, and explain remediation workflows across authorized RedLoop telemetry.",
     highlights: [
-      "Currently under construction — planned integration across Arena, Shield & Eye",
+      "Currently under construction for future release",
+      "Planned integration across Red-Arena, Red-Shield & Red-Eye",
+      "Authorized defensive & educational security scope",
     ],
-    cta: "View Status",
+    cta: "View Red-GPT Status →",
   },
 ];
 
-const TONE_COLOR: Record<string, string> = {
-  rose: "text-rose-400",
-  amber: "text-amber-300",
-  sky: "text-sky-400",
-  emerald: "text-emerald-400",
-  zinc: "text-zinc-500",
-};
+function RedMacBook3D({ screenLabel }: { screenLabel: string }) {
+  const KEY_COUNT = 58;
+  const FKEY_COUNT = 16;
+
+  return (
+    <div className="relative flex items-center justify-center w-full h-[260px] md:h-[300px] select-none">
+      {/* Soft crimson ambient glow behind laptop */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute w-56 h-56 rounded-full bg-red-600/20 blur-3xl"
+      />
+
+      <div className="transform scale-[1.35] md:scale-[1.48]">
+        <div
+          className="macbook-container"
+          style={{
+            width: 150,
+            height: 96,
+            position: "relative",
+          }}
+        >
+          <div
+            className="macbook-inner mb-anim-rotate"
+            style={{
+              zIndex: 20,
+              position: "absolute",
+              width: 150,
+              height: 96,
+              left: 0,
+              top: 0,
+            }}
+          >
+            {/* Screen */}
+            <div
+              className="macbook-screen mb-anim-lid-screen"
+              style={{
+                width: 150,
+                height: 96,
+                position: "absolute",
+                left: 0,
+                bottom: 0,
+                borderRadius: 7,
+                background: "#4a0d13",
+                backgroundImage:
+                  "linear-gradient(45deg, rgba(0,0,0,0.42) 0%, rgba(239,68,68,0.14) 100%)",
+                backgroundPosition: "left bottom",
+                backgroundSize: "300px 300px",
+                boxShadow: "inset 0 3px 7px rgba(248,113,113,0.35)",
+              }}
+            >
+              <div
+                className="macbook-screen-face-one"
+                style={{
+                  width: 150,
+                  height: 96,
+                  position: "absolute",
+                  left: 0,
+                  bottom: 0,
+                  borderRadius: 7,
+                  background: "#5c1118",
+                  backgroundImage:
+                    "linear-gradient(45deg, rgba(0,0,0,0.3) 0%, rgba(248,113,113,0.1) 100%)",
+                }}
+              >
+                {/* Camera */}
+                <div
+                  style={{
+                    width: 3,
+                    height: 3,
+                    borderRadius: "50%",
+                    background: "#0a0203",
+                    position: "absolute",
+                    left: "50%",
+                    top: 4,
+                    marginLeft: -1.5,
+                  }}
+                />
+
+                {/* Display */}
+                <div
+                  style={{
+                    width: 130,
+                    height: 74,
+                    margin: 10,
+                    background: "#070203",
+                    borderRadius: 2,
+                    position: "relative",
+                    boxShadow: "inset 0 0 3px rgba(0,0,0,1)",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    className="mb-anim-screen-shade"
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      top: 0,
+                      width: 130,
+                      height: 74,
+                      backgroundImage:
+                        "linear-gradient(-135deg, rgba(255,255,255,0) 0%, rgba(248,113,113,0.12) 47%, rgba(255,255,255,0) 48%)",
+                      backgroundSize: "300px 200px",
+                      backgroundPosition: "0px 0px",
+                    }}
+                  />
+
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-2 text-center">
+                    <span className="pl-logo text-[14px] font-extrabold tracking-tight leading-none">
+                      REDLOOP
+                    </span>
+                    <span className="font-mono text-[5.5px] text-red-300/75 tracking-wider uppercase truncate max-w-full">
+                      {screenLabel}
+                    </span>
+                  </div>
+                </div>
+
+                <span
+                  style={{
+                    position: "absolute",
+                    top: 85,
+                    left: 55,
+                    fontSize: 5.5,
+                    color: "#fca5a5",
+                    opacity: 0.65,
+                    letterSpacing: "0.08em",
+                  }}
+                >
+                  REDLOOP AIR
+                </span>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div
+              className="macbook-body mb-anim-lid-macbody"
+              style={{
+                width: 150,
+                height: 96,
+                position: "absolute",
+                left: 0,
+                bottom: 0,
+                borderRadius: 7,
+                background: "#450a10",
+                backgroundImage:
+                  "linear-gradient(45deg, rgba(0,0,0,0.35) 0%, rgba(248,113,113,0.12) 100%)",
+              }}
+            >
+              <div
+                className="macbook-body-face-one mb-anim-lid-keyboard-area"
+                style={{
+                  width: 150,
+                  height: 96,
+                  position: "absolute",
+                  left: 0,
+                  bottom: 0,
+                  borderRadius: 7,
+                  background: "#5c1118",
+                  backgroundImage:
+                    "linear-gradient(30deg, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0) 100%)",
+                }}
+              >
+                {/* Trackpad */}
+                <div
+                  style={{
+                    width: 40,
+                    height: 31,
+                    position: "absolute",
+                    left: "50%",
+                    top: "50%",
+                    borderRadius: 4,
+                    marginTop: -44,
+                    marginLeft: -18,
+                    background: "#3b090e",
+                    boxShadow: "inset 0 0 3px #1f0508",
+                  }}
+                />
+
+                {/* Keyboard */}
+                <div
+                  className="macbook-keyboard"
+                  style={{
+                    width: 130,
+                    height: 45,
+                    position: "absolute",
+                    left: 7,
+                    top: 41,
+                    borderRadius: 4,
+                    background: "#3b090e",
+                    boxShadow: "inset 0 0 3px #1a0406",
+                    paddingLeft: 2,
+                    overflow: "hidden",
+                  }}
+                >
+                  {Array.from({ length: KEY_COUNT }).map((_, i) => (
+                    <div
+                      key={`k-${i}`}
+                      className="macbook-key mb-anim-keys"
+                      style={{
+                        width: 6,
+                        height: 6,
+                        background: "#180507",
+                        float: "left",
+                        margin: 1,
+                        borderRadius: 2,
+                      }}
+                    />
+                  ))}
+                  <div
+                    className="macbook-key mb-anim-keys"
+                    style={{
+                      width: 45,
+                      height: 6,
+                      background: "#180507",
+                      float: "left",
+                      margin: 1,
+                      borderRadius: 2,
+                    }}
+                  />
+                  {Array.from({ length: FKEY_COUNT }).map((_, i) => (
+                    <div
+                      key={`f-${i}`}
+                      className="macbook-key mb-anim-keys"
+                      style={{
+                        width: 6,
+                        height: 3,
+                        background: "#180507",
+                        float: "left",
+                        margin: 1,
+                        borderRadius: 2,
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {/* Corner screws */}
+              {[
+                { left: 20, top: 20 },
+                { right: 20, top: 20 },
+                { right: 20, bottom: 20 },
+                { left: 20, bottom: 20 },
+              ].map((pos, i) => (
+                <div
+                  key={i}
+                  style={{
+                    width: 5,
+                    height: 5,
+                    background: "#1c0407",
+                    borderRadius: "50%",
+                    position: "absolute",
+                    ...pos,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Crimson Shadow */}
+          <div
+            className="macbook-shadow mb-anim-shadow"
+            style={{
+              position: "absolute",
+              width: 60,
+              height: 0,
+              left: 45,
+              top: 135,
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function HomeShowcase({
   onSelectView,
 }: {
   onSelectView: (view: AppView) => void;
 }) {
-  const [previewKey, setPreviewKey] = useState<PreviewModule>("arena");
-  const [paused, setPaused] = useState(false);
-
-  useEffect(() => {
-    if (paused) return;
-    const order: PreviewModule[] = ["arena", "shield", "eye", "gpt"];
-    const id = window.setInterval(() => {
-      setPreviewKey((cur) => order[(order.indexOf(cur) + 1) % order.length]);
-    }, 4500);
-    return () => window.clearInterval(id);
-  }, [paused]);
-
-  const activePreview = HERO_PREVIEWS[previewKey];
+  const [selectedId, setSelectedId] = useState<ModuleId>("arena");
+  const activeModule =
+    MODULES.find((m) => m.id === selectedId) ?? MODULES[0];
 
   return (
-    <div className="w-full space-y-16 pb-16">
-      {/* 1. Classic Editorial Split Hero */}
-      <section className="pl-fade-rise pt-6 md:pt-12 pb-12 border-b border-zinc-800/70 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-        <div className="lg:col-span-6 space-y-6">
-          <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.2em] text-red-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
-            <span>Autonomous Security Operations</span>
+    <div className="w-full space-y-14 pb-12">
+      {/* Main 3-Part Composition: Left Brand + Vertical Tabs | Middle Red 3D Laptop | Right Module Brief */}
+      <section className="pl-fade-rise pt-4 md:pt-8 pb-10 border-b border-zinc-800/70 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-6 items-center">
+        {/* LEFT: Big REDLOOP + Ethereal Quote + Instruction + 4 Vertical Tab Boxes */}
+        <div className="lg:col-span-4 space-y-5">
+          <div className="space-y-2">
+            <h1 className="text-5xl md:text-6xl font-extrabold tracking-tight leading-none">
+              <span className="pl-logo">REDLOOP</span>
+            </h1>
+
+            <p className="text-xs italic text-zinc-400/90 leading-relaxed">
+              &ldquo;In the quiet between signal and shadow, every trace remembers.&rdquo;
+            </p>
+
+            <p className="text-xs text-zinc-500 leading-relaxed pt-1">
+              Select a vertical workspace tab below to inspect its workflow or
+              launch directly into execution.
+            </p>
           </div>
 
-          <h1 className="text-4xl md:text-5xl font-semibold tracking-tight text-white leading-[1.1]">
-            Simulate attacks. Harden code.{" "}
-            <span className="text-zinc-400 font-normal">
-              Reconstruct incidents.
-            </span>
-          </h1>
-
-          <p className="text-sm md:text-base text-zinc-400 leading-relaxed max-w-lg">
-            RedLoop unifies autonomous Red-vs-Blue detection simulation,
-            pre-release AppSec auditing, and digital forensics into one minimal,
-            verifiable engineering suite.
-          </p>
-
-          <div className="flex flex-wrap items-center gap-5 pt-1">
-            <button
-              onClick={() => onSelectView("arena")}
-              className="px-6 py-2.5 rounded-full text-sm font-semibold bg-red-600 hover:bg-red-500 text-white shadow-[0_0_32px_-8px_rgba(239,68,68,0.85)] transition-all"
-            >
-              Launch Red-Arena →
-            </button>
-            <a
-              href="#suite-modules"
-              className="text-sm font-medium text-zinc-300 hover:text-white underline decoration-zinc-700 underline-offset-4 hover:decoration-red-400 transition-colors"
-            >
-              Explore modules ↓
-            </a>
-          </div>
-        </div>
-
-        {/* Single Clean Console Preview */}
-        <div
-          className="lg:col-span-6"
-          onMouseEnter={() => setPaused(true)}
-          onMouseLeave={() => setPaused(false)}
-        >
-          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/80 backdrop-blur-md overflow-hidden shadow-[0_20px_60px_-24px_rgba(0,0,0,0.9)]">
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-zinc-800/80 bg-zinc-900/40">
-              <div className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-zinc-700" />
-                <span className="h-2 w-2 rounded-full bg-zinc-700" />
-                <span className="h-2 w-2 rounded-full bg-zinc-700" />
-                <span className="ml-2 font-mono text-[11px] text-zinc-500">
-                  redloop
-                </span>
-              </div>
-
-              <div className="flex items-center gap-3 font-mono text-[11px]">
-                {(["arena", "shield", "eye", "gpt"] as const).map((k) => (
-                  <button
-                    key={k}
-                    onClick={() => {
-                      setPaused(true);
-                      setPreviewKey(k);
-                    }}
-                    className={
-                      previewKey === k
-                        ? "text-red-400 font-semibold"
-                        : "text-zinc-500 hover:text-zinc-300 transition-colors"
-                    }
-                  >
-                    {k}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="px-4 py-2.5 border-b border-zinc-900 font-mono text-xs text-zinc-300 truncate">
-              <span className="text-red-400 mr-2">$</span>
-              {activePreview.cmd}
-            </div>
-
-            <div
-              key={previewKey}
-              className="pl-fade-rise px-4 py-4 space-y-2.5 font-mono text-xs min-h-[144px]"
-            >
-              {activePreview.lines.map((line, i) => (
-                <div key={i} className="flex items-baseline gap-3">
-                  <span
-                    className={`w-16 flex-shrink-0 text-[11px] font-semibold ${TONE_COLOR[line.tone]}`}
-                  >
-                    {line.tag}
-                  </span>
-                  <span className="text-zinc-300 leading-relaxed break-all">
-                    {line.text}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <div className="px-4 py-2.5 border-t border-zinc-900 flex items-center justify-between text-xs font-mono">
-              <span className="text-zinc-500">{activePreview.label}</span>
-              <button
-                onClick={() => onSelectView(previewKey)}
-                className="text-red-400 hover:text-red-300 transition-colors"
-              >
-                {activePreview.cta}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 2. Classic Editorial Module List (clean hairline separation, zero boxes) */}
-      <section id="suite-modules" className="space-y-4">
-        <div className="flex items-baseline justify-between gap-4 pb-2">
-          <h2 className="text-xs font-mono uppercase tracking-[0.22em] text-zinc-500">
-            Suite Modules
-          </h2>
-          <span className="text-xs font-mono text-zinc-600">
-            Select a workspace
-          </span>
-        </div>
-
-        <div className="divide-y divide-zinc-800/70 border-y border-zinc-800/70">
-          {MODULES.map((m) => (
-            <div
-              key={m.id}
-              className="py-8 px-2 -mx-2 rounded-lg hover:bg-white/[0.015] transition-colors grid grid-cols-1 md:grid-cols-12 gap-6 items-start"
-            >
-              {/* Left: Identity & Status */}
-              <div className="md:col-span-4 space-y-1.5">
-                <div className="flex items-center gap-3">
-                  <span className="font-mono text-xs text-red-400">
-                    {m.num}
-                  </span>
-                  <h3 className="text-xl font-semibold text-zinc-100 tracking-tight">
-                    {m.name}
-                  </h3>
-                </div>
-                <div className="text-xs text-zinc-400">{m.subtitle}</div>
-                <div className="pt-1 inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-500">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      m.live ? "bg-emerald-400" : "bg-red-400 animate-pulse"
-                    }`}
-                  />
-                  <span>{m.live ? "Active" : "Under Construction"}</span>
-                </div>
-              </div>
-
-              {/* Middle: Clean Prose & Capabilities */}
-              <div className="md:col-span-6 space-y-3">
-                <p className="text-sm text-zinc-300 leading-relaxed">
-                  {m.description}
-                </p>
-                <ul className="space-y-1 text-xs font-mono text-zinc-500">
-                  {m.highlights.map((h) => (
-                    <li key={h}>— {h}</li>
-                  ))}
-                </ul>
-              </div>
-
-              {/* Right: Clean CTA */}
-              <div className="md:col-span-2 flex md:justify-end items-center">
-                <button
-                  onClick={() => onSelectView(m.id)}
-                  className="text-xs font-mono font-semibold text-red-400 hover:text-red-300 underline decoration-zinc-800 underline-offset-4 hover:decoration-red-400 transition-colors"
+          {/* 4 Vertically Aligned Tab Boxes */}
+          <div className="flex flex-col gap-2.5 pt-1" role="tablist" aria-label="RedLoop modules">
+            {MODULES.map((m) => {
+              const active = selectedId === m.id;
+              return (
+                <div
+                  key={m.id}
+                  onMouseEnter={() => setSelectedId(m.id)}
+                  className={[
+                    "group w-full rounded-lg border transition-all flex items-center justify-between gap-2",
+                    active
+                      ? "border-red-500/80 bg-red-500/[0.09] shadow-[0_0_24px_-8px_rgba(239,68,68,0.55)]"
+                      : "border-zinc-800/90 bg-zinc-950/60 hover:border-zinc-600",
+                  ].join(" ")}
                 >
-                  {m.cta} →
-                </button>
-              </div>
+                  <button
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSelectedId(m.id)}
+                    className="flex-1 px-3.5 py-2.5 text-left flex items-center gap-3 min-w-0"
+                  >
+                    <span
+                      className={`font-mono text-xs font-semibold ${
+                        active ? "text-red-400" : "text-zinc-600"
+                      }`}
+                    >
+                      {m.num}
+                    </span>
+                    <div className="min-w-0">
+                      <div
+                        className={`text-sm font-semibold truncate ${
+                          active ? "text-white" : "text-zinc-200"
+                        }`}
+                      >
+                        {m.name}
+                      </div>
+                      <div className="text-[11px] text-zinc-500 truncate">
+                        {m.subtitle}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => onSelectView(m.id)}
+                    className={`pr-3.5 py-2.5 font-mono text-xs flex-shrink-0 transition-transform group-hover:translate-x-0.5 ${
+                      active ? "text-red-300" : "text-zinc-500 hover:text-zinc-200"
+                    }`}
+                    title={`Open ${m.name}`}
+                  >
+                    Open →
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* MIDDLE: Animated Red 3D Laptop */}
+        <div className="lg:col-span-4 flex flex-col items-center justify-center">
+          <RedMacBook3D screenLabel={activeModule.screenTag} />
+        </div>
+
+        {/* RIGHT: Clean Classic Detail View for Selected Tab */}
+        <div
+          key={activeModule.id}
+          className="lg:col-span-4 pl-fade-rise space-y-5 lg:pl-4 lg:border-l lg:border-zinc-800/70"
+        >
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-zinc-500">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  activeModule.live
+                    ? "bg-emerald-400"
+                    : "bg-red-400 animate-pulse"
+                }`}
+              />
+              <span>
+                {activeModule.num} ·{" "}
+                {activeModule.live ? "Active Module" : "Under Construction"}
+              </span>
             </div>
-          ))}
+
+            <h2 className="text-2xl font-semibold text-white tracking-tight">
+              {activeModule.name}
+            </h2>
+            <div className="text-xs font-mono text-red-400">
+              {activeModule.subtitle}
+            </div>
+          </div>
+
+          <p className="text-sm text-zinc-300 leading-relaxed">
+            {activeModule.description}
+          </p>
+
+          <ul className="space-y-1.5 text-xs font-mono text-zinc-400">
+            {activeModule.highlights.map((h) => (
+              <li key={h}>— {h}</li>
+            ))}
+          </ul>
+
+          <div className="pt-2">
+            <button
+              onClick={() => onSelectView(activeModule.id)}
+              className="px-6 py-2.5 rounded-full text-xs md:text-sm font-semibold bg-red-600 hover:bg-red-500 text-white shadow-[0_0_28px_-6px_rgba(239,68,68,0.85)] transition-all"
+            >
+              {activeModule.cta}
+            </button>
+          </div>
         </div>
       </section>
 
-      {/* 3. Classic Three-Column Lifecycle Strip (borderless typography) */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-10 pt-2">
+      {/* Classic 3-Column Security Lifecycle Strip */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-10">
         <div className="space-y-2">
           <div className="font-mono text-[11px] uppercase tracking-widest text-zinc-500">
-            01 · Before Release
+            01 · Pre-Release Hardening
           </div>
           <h3 className="text-base font-semibold text-zinc-100">
-            Harden code &amp; dependencies
+            Code, CVEs &amp; Posture
           </h3>
           <p className="text-sm text-zinc-400 leading-relaxed">
-            Audit source patterns, query OSV.dev advisories, verify HTTP
-            headers, and export SARIF 2.1.0, CycloneDX SBOM, and OpenVEX
-            evidence via Red-Shield.
+            Audit source patterns, query OSV.dev advisories, probe HTTP
+            headers, and export SARIF 2.1.0, CycloneDX SBOM &amp; OpenVEX via
+            Red-Shield.
           </p>
         </div>
 
         <div className="space-y-2">
           <div className="font-mono text-[11px] uppercase tracking-widest text-zinc-500">
-            02 · Continuous Validation
+            02 · Live Adversarial Loop
           </div>
           <h3 className="text-base font-semibold text-zinc-100">
-            Stress-test detections live
+            Attack &amp; Sigma Verification
           </h3>
           <p className="text-sm text-zinc-400 leading-relaxed">
-            Run autonomous Red attacks against a sandboxed target and benchmark
-            Blue&apos;s generated Sigma rules against 200 benign logs in
-            Red-Arena.
+            Launch autonomous Red exploits against a sandboxed target while Blue
+            writes Sigma YAML rules graded on 200 benign logs in Red-Arena.
           </p>
         </div>
 
         <div className="space-y-2">
           <div className="font-mono text-[11px] uppercase tracking-widest text-zinc-500">
-            03 · Incident Response
+            03 · Post-Incident Forensics
           </div>
           <h3 className="text-base font-semibold text-zinc-100">
-            Reconstruct forensic timelines
+            Timelines, MITRE &amp; RAG
           </h3>
           <p className="text-sm text-zinc-400 leading-relaxed">
-            Hash artifacts with SHA-256, map 21 MITRE ATT&amp;CK rules,
-            correlate multi-stage attack chains, and query logs via RAG in
-            Red-Eye.
+            Verify artifacts with SHA-256 hashing, correlate multi-stage attack
+            chains, inspect IOCs, and query evidence in Red-Eye.
           </p>
         </div>
       </section>
 
-      {/* Classic Minimal Footer */}
+      {/* Minimal Footer */}
       <footer className="pt-8 border-t border-zinc-800/70 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500">
         <div>
           Built by{" "}
