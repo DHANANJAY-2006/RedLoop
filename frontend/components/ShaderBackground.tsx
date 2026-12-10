@@ -48,7 +48,7 @@ void main() {
   vec2 uv = gl_FragCoord.xy / u_res.xy;
   vec2 p  = (gl_FragCoord.xy - 0.5 * u_res.xy) / min(u_res.x, u_res.y);
 
-  float t = u_time * 0.14 * u_motion;
+  float t = u_time * 0.095 * u_motion;
 
   // Domain-warped fbm — gives the slow drifting blob look.
   vec2 q = vec2(fbm(p * 1.4 + vec2(0.0, t)),
