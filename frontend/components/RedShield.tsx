@@ -57,40 +57,108 @@ type ShieldResponse = {
   };
 };
 
-const MODES: {
+type ModeMeta = {
   id: ShieldMode;
   name: string;
   badge: string;
+  headline: string;
   summary: string;
-  highlights: string[];
-}[] = [
+  pillars: { title: string; detail: string }[];
+  quickLabel: string;
+};
+
+const MODES: ModeMeta[] = [
   {
     id: "code",
     name: "Code Audit",
     badge: "SAST",
-    summary: "Static rules for leaked secrets, SQLi, deserialization, eval, and path traversal.",
-    highlights: ["AWS / PEM / API keys", "Python & JS/TS sinks", "Depth & focus filters"],
+    headline: "Static Source & Secret Analysis",
+    summary:
+      "Scans pasted source code line-by-line for hardcoded secrets, injection sinks, unsafe deserialization, weak cryptography, and exposed stack traces.",
+    pillars: [
+      {
+        title: "Secrets & Keys",
+        detail: "Detects AWS IAM keys (AKIA...), PEM private keys, and hardcoded tokens/passwords.",
+      },
+      {
+        title: "Injection & RCE Sinks",
+        detail: "Flags SQL f-strings/concatenation, eval(), shell=True commands, pickle/yaml.load, and path traversal.",
+      },
+      {
+        title: "Depth & Focus Controls",
+        detail: "Tune scan depth (basic / major / deep) and focus (breach vs bug) with CWE mapping.",
+      },
+    ],
+    quickLabel: "Run Code Audit on Sample",
   },
   {
     id: "dependencies",
     name: "Dependencies",
     badge: "OSV",
-    summary: "Manifest CVE matching via OSV.dev with noise triage and fixed-version paths.",
-    highlights: ["package.json & PyPI", "Supply-chain risk 0–100", "CycloneDX 1.5 SBOM"],
+    headline: "Supply-Chain CVE Matching & Noise Triage",
+    summary:
+      "Parses npm (package.json) and Python (requirements.txt) manifests, queries OSV.dev in batch, scores supply-chain risk, and surfaces upgrade versions.",
+    pillars: [
+      {
+        title: "Live OSV.dev Lookup",
+        detail: "Queries OSV batch API across parsed package names and versions to catch known advisories.",
+      },
+      {
+        title: "Actionable Noise Triage",
+        detail: "Separates direct high/critical issues (Show) from lower-signal advisories (Review / Hide).",
+      },
+      {
+        title: "CycloneDX 1.5 SBOM",
+        detail: "Generates a downloadable CycloneDX 1.5 bill of materials with purl identifiers and fix versions.",
+      },
+    ],
+    quickLabel: "Run OSV Scan on Sample",
   },
   {
     id: "url",
     name: "Live Probe",
     badge: "HTTP",
-    summary: "SSRF-guarded blackbox header checks, CORS reflection, exposed files, and smoke tests.",
-    highlights: ["HSTS / CSP / CORS checks", "Exposed .env & .git", "Internal /t sandbox probe"],
+    headline: "Blackbox HTTP & Smoke Security Probing",
+    summary:
+      "Probes live web endpoints for missing browser security headers, CORS misconfigurations, exposed dotfiles, and error leaks — with built-in SSRF protection.",
+    pillars: [
+      {
+        title: "Headers & CORS Reflection",
+        detail: "Audits HSTS, CSP, X-Frame-Options, nosniff, and untrusted Origin reflection with credentials.",
+      },
+      {
+        title: "Exposed Paths & Error Leaks",
+        detail: "Checks /.env, /.git/config, /openapi.json, /robots.txt, and malformed-input 500 tracebacks.",
+      },
+      {
+        title: "SSRF Guard + Sandbox (/t)",
+        detail: "Blocks private/loopback/link-local IPs on external URLs, or safely probes RedLoop's /t target.",
+      },
+    ],
+    quickLabel: "Probe Internal Sandbox (/t)",
   },
   {
     id: "github",
     name: "GitHub Audit",
     badge: "POSTURE",
-    summary: "Public repository posture, secret scanning status, and GitHub Actions workflow risks.",
-    highlights: ["pull_request_target", "Unpinned @main actions", "curl-pipe-shell checks"],
+    headline: "Repository Posture & CI Workflow Audit",
+    summary:
+      "Inspects public GitHub repositories for security configuration gaps, secret scanning status, and risky patterns inside .github/workflows YAML files.",
+    pillars: [
+      {
+        title: "Repo & Secret Posture",
+        detail: "Reviews visibility, archive state, default branch metadata, and secret scanning enablement.",
+      },
+      {
+        title: "Actions CI Risks",
+        detail: "Detects pull_request_target triggers, unpinned @main/@master actions, and curl-pipe-shell.",
+      },
+      {
+        title: "SARIF & OpenVEX Ready",
+        detail: "Exports posture findings directly into SARIF 2.1.0, OpenVEX statements, and Markdown briefs.",
+      },
+    ],
+    quickLabel: "Audit pallets/flask Repo",
   },
 ];
 
@@ -158,16 +226,19 @@ export function RedShield() {
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedFp, setExpandedFp] = useState<string | null>(null);
   const [evidenceTab, setEvidenceTab] = useState<EvidenceTab>("sarif");
-  const [baseline, setBaseline] = useState<string[]>([]);
+  const [baselineByMode, setBaselineByMode] = useState<Partial<Record<ShieldMode, string[]>>>({});
   const [newOnly, setNewOnly] = useState(false);
   const [triageStates, setTriageStates] = useState<Record<string, FindingStatus>>({});
   const [editorOpen, setEditorOpen] = useState(true);
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ShieldResponse | null>(null);
+  const [resultsByMode, setResultsByMode] = useState<Partial<Record<ShieldMode, ShieldResponse>>>({});
 
+  const activeMeta = MODES.find((m) => m.id === mode) ?? MODES[0];
   const current = inputs[mode];
+  const result = resultsByMode[mode] ?? null;
+  const baseline = baselineByMode[mode] ?? [];
 
   const updateCurrent = (patch: Partial<{ input: string; filename: string }>) => {
     setInputs((prev) => ({
@@ -176,15 +247,18 @@ export function RedShield() {
     }));
   };
 
-  const runScan = async (override?: {
-    mode?: ShieldMode;
-    input?: string;
-    filename?: string;
-  }) => {
-    const activeMode = override?.mode ?? mode;
-    const activeInput = override?.input ?? inputs[activeMode].input;
-    const activeFilename = override?.filename ?? inputs[activeMode].filename;
-    if (!activeInput.trim()) return;
+  const switchMode = (nextMode: ShieldMode) => {
+    setMode(nextMode);
+    setError(null);
+    setSeverityFilter("all");
+    setTriageFilter("all");
+    setSearchQuery("");
+    setEditorOpen(!resultsByMode[nextMode]);
+    setExpandedFp(resultsByMode[nextMode]?.findings[0]?.fingerprint ?? null);
+  };
+
+  const runScan = async () => {
+    if (!current.input.trim()) return;
 
     setLoading(true);
     setError(null);
@@ -193,9 +267,9 @@ export function RedShield() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          mode: activeMode,
-          input: activeInput,
-          filename: activeFilename,
+          mode,
+          input: current.input,
+          filename: current.filename,
           depth,
           focus,
           fail_on: failOn,
@@ -208,7 +282,7 @@ export function RedShield() {
         setError(data?.detail ?? `Scan failed (${res.status})`);
       } else {
         const parsed = data as ShieldResponse;
-        setResult(parsed);
+        setResultsByMode((prev) => ({ ...prev, [mode]: parsed }));
         setExpandedFp(parsed.findings[0]?.fingerprint ?? null);
         setEditorOpen(false);
       }
@@ -243,10 +317,10 @@ export function RedShield() {
   const downloadEvidence = () => {
     if (!result) return;
     const fileMap: Record<EvidenceTab, { name: string; mime: string }> = {
-      sarif: { name: "redloop-shield.sarif.json", mime: "application/json" },
-      cyclonedx: { name: "redloop-sbom.cdx.json", mime: "application/json" },
-      openvex: { name: "redloop-vex.json", mime: "application/json" },
-      fix_brief: { name: "redloop-fixes.md", mime: "text/markdown" },
+      sarif: { name: `redloop-${mode}.sarif.json`, mime: "application/json" },
+      cyclonedx: { name: `redloop-${mode}-sbom.cdx.json`, mime: "application/json" },
+      openvex: { name: `redloop-${mode}-vex.json`, mime: "application/json" },
+      fix_brief: { name: `redloop-${mode}-fixes.md`, mime: "text/markdown" },
     };
     const meta = fileMap[evidenceTab];
     const blob = new Blob([evidencePreview], { type: meta.mime });
@@ -276,16 +350,13 @@ export function RedShield() {
               Shield Command · AppSec Posture &amp; Release Evidence
             </div>
             <h1 className="text-xl md:text-2xl font-semibold text-zinc-100 tracking-tight">
-              Find risk before release — code, dependencies, live endpoints &amp; GitHub repos.
+              {activeMeta.headline}
             </h1>
             <p className="text-xs md:text-sm text-zinc-400 leading-relaxed">
-              Red-Shield runs static security audits, live OSV.dev vulnerability lookups,
-              SSRF-guarded blackbox probes, and GitHub posture checks — then scores policy
-              gates and builds SARIF 2.1.0, CycloneDX SBOM, and OpenVEX artifacts.
+              {activeMeta.summary}
             </p>
           </div>
 
-          {/* 4-stage pipeline pill strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2 text-[11px] font-mono">
             {[
               ["01", "Ingest Target"],
@@ -314,11 +385,7 @@ export function RedShield() {
               return (
                 <button
                   key={m.id}
-                  onClick={() => {
-                    setMode(m.id);
-                    setEditorOpen(true);
-                    setError(null);
-                  }}
+                  onClick={() => switchMode(m.id)}
                   className={[
                     "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border transition-all",
                     active
@@ -384,11 +451,11 @@ export function RedShield() {
             )}
 
             <button
-              onClick={() => runScan()}
+              onClick={runScan}
               disabled={loading || !current.input.trim()}
               className="px-5 py-1.5 rounded-full text-xs md:text-sm font-semibold bg-red-600 hover:bg-red-500 text-white shadow-[0_0_28px_-6px_rgba(239,68,68,0.85)] disabled:opacity-50 transition-all"
             >
-              {loading ? "Scanning..." : "Run Shield Scan →"}
+              {loading ? "Scanning..." : `Run ${activeMeta.name} →`}
             </button>
           </div>
         </div>
@@ -509,56 +576,56 @@ export function RedShield() {
         )}
       </section>
 
-      {/* Idle Capability Showcase (shown before first scan) */}
+      {/* Focused Single-Mode Showcase (shows ONLY the selected sub-tab's capabilities before scanning) */}
       {!result && (
-        <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-          {MODES.map((m) => (
-            <div
-              key={m.id}
-              className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-4 flex flex-col justify-between gap-3 hover:border-red-500/40 transition-colors"
+        <section
+          key={mode}
+          className="pl-fade-rise rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-5 md:p-6 space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 pb-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/40 uppercase">
+                  {activeMeta.badge}
+                </span>
+                <h2 className="text-base md:text-lg font-semibold text-zinc-100">
+                  {activeMeta.name} — What this module checks
+                </h2>
+              </div>
+              <p className="text-xs text-zinc-400">{activeMeta.summary}</p>
+            </div>
+
+            <button
+              onClick={runScan}
+              disabled={loading || !current.input.trim()}
+              className="px-4 py-2 rounded-full text-xs font-semibold border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 text-red-200 transition-colors"
             >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-zinc-100">
-                    {m.name}
+              {activeMeta.quickLabel} →
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {activeMeta.pillars.map((pillar, i) => (
+              <div
+                key={pillar.title}
+                className="rounded-lg border border-zinc-800/90 bg-zinc-900/40 p-4 space-y-1.5"
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
+                  <span className="font-mono text-[10px] text-red-400">
+                    0{i + 1}
                   </span>
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-red-500/10 text-red-300 border border-red-500/30">
-                    {m.badge}
-                  </span>
+                  <span>{pillar.title}</span>
                 </div>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  {m.summary}
+                  {pillar.detail}
                 </p>
-                <ul className="space-y-1 pt-1 text-[11px] font-mono text-zinc-500">
-                  {m.highlights.map((h) => (
-                    <li key={h}>
-                      <span className="text-red-400 mr-1.5">·</span>
-                      {h}
-                    </li>
-                  ))}
-                </ul>
               </div>
-
-              <button
-                onClick={() => {
-                  setMode(m.id);
-                  runScan({
-                    mode: m.id,
-                    input: inputs[m.id].input,
-                    filename: inputs[m.id].filename,
-                  });
-                }}
-                disabled={loading}
-                className="w-full py-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 hover:border-red-500/60 hover:text-red-200 text-xs font-mono text-zinc-300 transition-colors"
-              >
-                Quick Scan {m.name} →
-              </button>
-            </div>
-          ))}
+            ))}
+          </div>
         </section>
       )}
 
-      {/* Active Scan Results — Asymmetric Posture Layout (distinct from Red-Arena 2x2) */}
+      {/* Active Scan Results — Asymmetric Posture Layout */}
       {result && (
         <div className="space-y-4 pl-fade-rise">
           {/* Telemetry Ribbon */}
@@ -648,7 +715,10 @@ export function RedShield() {
               <div className="flex items-center gap-2">
                 <button
                   onClick={() =>
-                    setBaseline(result.findings.map((f) => f.fingerprint))
+                    setBaselineByMode((prev) => ({
+                      ...prev,
+                      [mode]: result.findings.map((f) => f.fingerprint),
+                    }))
                   }
                   className="px-2.5 py-1 rounded border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 text-[11px] font-mono text-red-200"
                 >
@@ -657,7 +727,7 @@ export function RedShield() {
                 {baseline.length > 0 && (
                   <button
                     onClick={() => {
-                      setBaseline([]);
+                      setBaselineByMode((prev) => ({ ...prev, [mode]: [] }));
                       setNewOnly(false);
                     }}
                     className="px-2 py-1 rounded border border-zinc-800 text-[11px] font-mono text-zinc-400 hover:text-zinc-200"
@@ -671,11 +741,10 @@ export function RedShield() {
 
           {/* Asymmetric Master-Detail Workspace (7 / 5 split) */}
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            {/* Left 7 cols: Findings Explorer */}
             <div className="lg:col-span-7 rounded-xl border border-zinc-800 bg-zinc-950/75 overflow-hidden">
               <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-zinc-800 bg-zinc-900/50">
                 <span className="text-xs font-semibold uppercase tracking-widest text-zinc-200">
-                  Findings ({filteredFindings.length})
+                  {activeMeta.name} Findings ({filteredFindings.length})
                 </span>
 
                 <div className="flex items-center gap-1 text-[10px] font-mono uppercase">
@@ -719,7 +788,10 @@ export function RedShield() {
                     const expanded = expandedFp === f.fingerprint;
                     const status = triageStates[f.fingerprint] ?? "open";
                     return (
-                      <div key={f.fingerprint} className="p-3.5 hover:bg-zinc-900/35 transition-colors">
+                      <div
+                        key={f.fingerprint}
+                        className="p-3.5 hover:bg-zinc-900/35 transition-colors"
+                      >
                         <div className="flex items-start gap-2.5">
                           <span
                             className={`mt-1.5 h-2 w-2 rounded-full flex-shrink-0 ${SEVERITY_BAR[f.severity]}`}
@@ -798,7 +870,6 @@ export function RedShield() {
               )}
             </div>
 
-            {/* Right 5 cols: Execution Trace + Release Evidence */}
             <div className="lg:col-span-5 space-y-4">
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs">
@@ -868,44 +939,19 @@ export function RedShield() {
         </div>
       )}
 
-      {/* Informative Reference Guide (always available below) */}
+      {/* Below-the-fold guide for the active module + release evidence */}
       <section className="pt-4 mx-auto w-full max-w-5xl border-t border-zinc-900">
-        <RevealSection title="How Red-Shield works">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs md:text-sm">
-            <div>
-              <span className="text-red-400 font-semibold">Code Audit (SAST)</span>{" "}
-              — Scans source files with depth-aware rules (`basic`, `major`,
-              `deep`) and focus modes (`breach` vs `bug`) to flag hardcoded
-              credentials, SQL interpolation, unsafe YAML/pickle deserialization,
-              shell injection, path traversal, and disabled TLS checks.
-            </div>
-            <div>
-              <span className="text-amber-300 font-semibold">
-                OSV Dependency &amp; Noise Triage
-              </span>{" "}
-              — Parses `package.json` and `requirements.txt`, queries the live
-              OSV.dev batch API, computes a deterministic 0–100 supply-chain risk
-              score, and separates actionable findings (`show`) from low-signal
-              noise (`review` / `hide`).
-            </div>
-            <div>
-              <span className="text-sky-400 font-semibold">
-                Live Blackbox &amp; Smoke Probing
-              </span>{" "}
-              — Validates external URLs against SSRF (blocking private, loopback,
-              and link-local IPs), checks security headers, CORS origin
-              reflection, exposed paths, and lets you safely probe RedLoop&apos;s
-              internal `/t` sandbox.
-            </div>
-            <div>
-              <span className="text-emerald-400 font-semibold">
-                Policy Gates &amp; Release Evidence
-              </span>{" "}
-              — Enforces release thresholds (`PASS`/`FAIL`), supports baseline
-              fingerprinting to isolate new regressions, and exports SARIF 2.1.0,
-              CycloneDX 1.5 SBOM, OpenVEX v0.2.0, and Markdown fix briefs.
-            </div>
-          </div>
+        <RevealSection title={`${activeMeta.name} · Release Pipeline`}>
+          <p>
+            Every <span className="text-red-400 font-semibold">{activeMeta.name}</span>{" "}
+            run feeds directly into Red-Shield&apos;s release gate: findings are
+            scored (`0–100`), deduplicated against your saved baseline
+            fingerprints, and exported as{" "}
+            <span className="text-zinc-200 font-mono">SARIF 2.1.0</span>,{" "}
+            <span className="text-zinc-200 font-mono">CycloneDX 1.5</span>,{" "}
+            <span className="text-zinc-200 font-mono">OpenVEX</span>, and
+            Markdown remediation briefs.
+          </p>
         </RevealSection>
       </section>
     </div>
