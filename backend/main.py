@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel, Field
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +17,17 @@ from starlette.middleware.wsgi import WSGIMiddleware
 
 from logs import log_buffer
 from orchestrator import run_campaign
+from shield import (
+    build_cyclonedx,
+    build_fix_brief,
+    build_openvex,
+    build_sarif,
+    evaluate_policy,
+    scan_code,
+    scan_dependencies,
+    scan_github,
+    scan_url,
+)
 from target import target_app
 from techniques import TECHNIQUES
 
@@ -79,3 +91,78 @@ async def run_sse(technique: str, request: Request) -> EventSourceResponse:
             yield {"event": event["type"], "data": json.dumps(event)}
 
     return EventSourceResponse(event_gen())
+
+
+class ShieldScanRequest(BaseModel):
+    mode: str = Field(..., pattern="^(code|dependencies|url|github)$")
+    input: str = Field(..., min_length=1, max_length=100_000)
+    filename: str = "snippet.py"
+    depth: str = Field("deep", pattern="^(basic|major|deep)$")
+    focus: str = Field("all", pattern="^(all|breach|bug)$")
+    fail_on: str = Field("high", pattern="^(critical|high|medium|low|none)$")
+    baseline_fingerprints: list[str] = Field(default_factory=list)
+    new_findings_only: bool = False
+
+
+@app.post("/api/shield/scan")
+async def shield_scan(payload: ShieldScanRequest) -> JSONResponse:
+    try:
+        if payload.mode == "code":
+            raw = scan_code(
+                payload.input,
+                filename=payload.filename or "snippet.py",
+                depth=payload.depth,
+                focus=payload.focus,
+            )
+        elif payload.mode == "dependencies":
+            raw = await scan_dependencies(
+                payload.input,
+                manifest_name=payload.filename or "package.json",
+            )
+        elif payload.mode == "url":
+            raw = await scan_url(payload.input, asgi_app=app)
+        else:
+            raw = await scan_github(payload.input)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    all_findings = raw["findings"]
+    baseline_set = set(payload.baseline_fingerprints)
+    for f in all_findings:
+        f["baselined"] = f["fingerprint"] in baseline_set
+
+    findings = (
+        [f for f in all_findings if not f["baselined"]]
+        if payload.new_findings_only
+        else all_findings
+    )
+
+    triage_summary = {
+        "show": sum(1 for f in findings if f.get("triage") == "show"),
+        "review": sum(1 for f in findings if f.get("triage") == "review"),
+        "hide": sum(1 for f in findings if f.get("triage") == "hide"),
+    }
+
+    policy = evaluate_policy(findings, fail_on=payload.fail_on)
+    target = raw["target"]
+    components = raw.get("components") or []
+
+    evidence = {
+        "sarif": build_sarif(target, findings),
+        "cyclonedx": build_cyclonedx(target, components, findings),
+        "openvex": build_openvex(target, findings),
+        "fix_brief": build_fix_brief(target, policy, findings),
+    }
+
+    return JSONResponse(
+        {
+            "mode": payload.mode,
+            "target": target,
+            "steps": raw.get("steps") or [],
+            "findings": findings,
+            "all_findings_count": len(all_findings),
+            "triage_summary": triage_summary,
+            "policy": policy,
+            "evidence": evidence,
+        }
+    )

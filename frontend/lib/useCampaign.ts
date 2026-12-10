@@ -65,7 +65,7 @@ const INITIAL: CampaignState = {
 // On Vercel Services (including `vercel dev`), `/api/*` routes on the same
 // origin unless NEXT_PUBLIC_API_URL is set (e.g. for Fly.io split deploys).
 // Standalone local dev defaults to http://localhost:8080.
-const API_BASE =
+export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ??
   (process.env.NEXT_PUBLIC_DEPLOY_TARGET === "vercel"
     ? ""
