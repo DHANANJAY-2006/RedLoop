@@ -411,8 +411,8 @@ export function SecBrowserShell() {
           </button>
         </div>
 
-        {/* ROW 2: Sleek Chrome Toolbar (Tools on left · Centered Pill Omnibox · Status dot on right) */}
-        <div className="flex items-center gap-2 px-3 py-1.5 bg-[#150c10]">
+        {/* ROW 2: Symmetric Chrome Toolbar (Tools + Nav Left · Dead-Center Omnibox · Balanced Right) */}
+        <div className="flex md:grid md:grid-cols-[1fr_minmax(0,640px)_1fr] items-center gap-2.5 px-3 py-1.5 bg-[#150c10]">
           {/* Left: Kali Tools Button + Chrome Nav Arrows */}
           <div className="flex items-center gap-1 flex-shrink-0">
             <button
@@ -468,11 +468,11 @@ export function SecBrowserShell() {
             </button>
           </div>
 
-          {/* CENTER UPPER SEARCH & ADDRESS BAR */}
-          <div className="relative flex-1 max-w-2xl mx-auto">
+          {/* CENTER UPPER SEARCH & ADDRESS BAR (Optically Centered) */}
+          <div className="relative flex-1 w-full">
             <form
               onSubmit={handleOmniboxSubmit}
-              className="flex items-center h-8 rounded-full bg-zinc-950/90 border border-zinc-800 hover:border-red-900/60 focus-within:border-red-500/70 px-3 gap-2 transition-colors"
+              className="flex items-center h-8 rounded-full bg-zinc-950/90 border border-zinc-800 hover:border-red-900/60 focus-within:border-red-500/75 px-3 gap-2 transition-colors"
             >
               <svg
                 className="w-3.5 h-3.5 text-zinc-500 flex-shrink-0"
@@ -544,10 +544,10 @@ export function SecBrowserShell() {
             )}
           </div>
 
-          {/* Right: Quiet Backend Status Indicator */}
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+          {/* Right: Balanced Chrome Status & Quick New Tab Action */}
+          <div className="flex items-center justify-end gap-1.5 flex-shrink-0">
             <span
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-mono text-zinc-400"
+              className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-[11px] font-mono text-zinc-400"
               title="Backend API Status"
             >
               <span
@@ -563,6 +563,15 @@ export function SecBrowserShell() {
                 {kernelOnline === true ? "Ready" : kernelOnline === false ? "Offline" : "..."}
               </span>
             </span>
+
+            <button
+              type="button"
+              onClick={addNewTab}
+              title="New Tab"
+              className="hidden sm:flex h-8 w-8 rounded-full hover:bg-white/[0.07] items-center justify-center text-zinc-400 hover:text-white text-base transition-colors"
+            >
+              +
+            </button>
           </div>
         </div>
       </header>

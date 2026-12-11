@@ -57,65 +57,6 @@ export const SHOWCASE_MODULES: ShowcaseModule[] = [
   },
 ];
 
-function ShortcutIcon({ id }: { id: ModuleId | "tools" }) {
-  const cls = "w-5 h-5 text-red-400 group-hover:text-red-300 transition-colors";
-  if (id === "arena") {
-    return (
-      <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-        <circle cx="12" cy="12" r="9" />
-        <circle cx="12" cy="12" r="3" />
-        <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
-      </svg>
-    );
-  }
-  if (id === "shield") {
-    return (
-      <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-        <path d="M12 3l7 3v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z" />
-        <path d="M9.5 12l2 2 3.5-4" />
-      </svg>
-    );
-  }
-  if (id === "eye") {
-    return (
-      <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-        <path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6z" />
-        <circle cx="12" cy="12" r="2.8" />
-      </svg>
-    );
-  }
-  if (id === "gold") {
-    return (
-      <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-        <circle cx="6" cy="12" r="2.5" />
-        <circle cx="18" cy="6" r="2.5" />
-        <circle cx="18" cy="18" r="2.5" />
-        <path d="M8.3 10.9L15.7 7.1M8.3 13.1l7.4 3.8" />
-      </svg>
-    );
-  }
-  if (id === "gpt") {
-    return (
-      <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-        <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
-      </svg>
-    );
-  }
-  return (
-    <svg className={cls} viewBox="0 0 24 24" fill="currentColor">
-      <circle cx="6" cy="6" r="1.7" />
-      <circle cx="12" cy="6" r="1.7" />
-      <circle cx="18" cy="6" r="1.7" />
-      <circle cx="6" cy="12" r="1.7" />
-      <circle cx="12" cy="12" r="1.7" />
-      <circle cx="18" cy="12" r="1.7" />
-      <circle cx="6" cy="18" r="1.7" />
-      <circle cx="12" cy="18" r="1.7" />
-      <circle cx="18" cy="18" r="1.7" />
-    </svg>
-  );
-}
-
 export function HomeShowcase({
   onSelectView,
   onSearch,
@@ -138,9 +79,16 @@ export function HomeShowcase({
   };
 
   return (
-    <div className="min-h-[calc(100vh-112px)] flex flex-col justify-between pl-fade-rise">
+    <div className="min-h-[calc(100vh-110px)] flex flex-col justify-between pl-fade-rise">
       {/* Top-right Chrome New Tab subtle links */}
-      <div className="flex items-center justify-end gap-4 pt-1 text-xs text-zinc-400">
+      <div className="flex items-center justify-end gap-5 pt-2 px-1 text-xs text-zinc-400">
+        <button
+          type="button"
+          onClick={() => onSelectView("arena")}
+          className="hover:text-white hover:underline transition-colors"
+        >
+          Arena
+        </button>
         <button
           type="button"
           onClick={() => onSelectView("shield")}
@@ -153,20 +101,20 @@ export function HomeShowcase({
           onClick={() => onSelectView("eye")}
           className="hover:text-white hover:underline transition-colors"
         >
-          Forensics
+          Eye
         </button>
         <button
           type="button"
           onClick={() => onSelectView("gold")}
           className="hover:text-white hover:underline transition-colors"
         >
-          Boundaries
+          Gold
         </button>
         <button
           type="button"
           onClick={onOpenTools}
           title="All RedLoop Tools"
-          className="p-1.5 rounded-full hover:bg-zinc-800/70 text-zinc-300 transition-colors"
+          className="p-1.5 rounded-full hover:bg-white/[0.08] text-zinc-300 transition-colors"
         >
           <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
             <circle cx="5" cy="5" r="2" />
@@ -182,14 +130,14 @@ export function HomeShowcase({
         </button>
       </div>
 
-      {/* Centered Minimal Google-Style Search Focus */}
-      <div className="w-full max-w-[590px] mx-auto flex flex-col items-center gap-7 -mt-10 px-2">
-        <h1 className="text-5xl md:text-[68px] font-semibold tracking-tight select-none pl-logo leading-none">
+      {/* Centered Minimal Google Focus (Clean Wordmark + Search Pill Only) */}
+      <div className="my-auto pb-16 w-full max-w-[584px] mx-auto flex flex-col items-center gap-7 px-2">
+        <h1 className="text-5xl md:text-[74px] font-semibold tracking-tight select-none pl-logo leading-none">
           RedLoop
         </h1>
 
         <form onSubmit={submitHeroSearch} className="w-full">
-          <div className="flex items-center h-12 rounded-full border border-zinc-700/80 bg-zinc-900/75 hover:bg-zinc-900/95 hover:border-red-500/40 focus-within:bg-zinc-900 focus-within:border-red-500/70 shadow-[0_6px_28px_-8px_rgba(0,0,0,0.85)] px-4 gap-3 transition-all">
+          <div className="flex items-center h-12 rounded-full border border-zinc-700/75 bg-zinc-900/75 hover:bg-zinc-900/95 hover:border-red-500/45 focus-within:bg-zinc-900 focus-within:border-red-500/75 focus-within:shadow-[0_0_32px_-8px_rgba(239,68,68,0.5)] shadow-[0_8px_30px_-10px_rgba(0,0,0,0.85)] px-4 gap-3 transition-all">
             <svg
               className="w-4 h-4 text-zinc-400 flex-shrink-0"
               viewBox="0 0 24 24"
@@ -230,42 +178,10 @@ export function HomeShowcase({
             )}
           </div>
         </form>
-
-        {/* Minimal Chrome Circular Shortcuts Row */}
-        <div className="flex flex-wrap items-start justify-center gap-3 md:gap-5 pt-1">
-          {SHOWCASE_MODULES.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => onSelectView(m.id)}
-              className="group w-[74px] py-2 rounded-xl hover:bg-white/[0.04] flex flex-col items-center gap-2 transition-colors"
-            >
-              <span className="w-12 h-12 rounded-full bg-zinc-900/85 border border-zinc-800 group-hover:border-red-500/60 group-hover:bg-red-950/35 flex items-center justify-center transition-all shadow-sm">
-                <ShortcutIcon id={m.id} />
-              </span>
-              <span className="text-[11px] text-zinc-300 group-hover:text-white truncate max-w-full">
-                {m.name}
-              </span>
-            </button>
-          ))}
-
-          <button
-            type="button"
-            onClick={onOpenTools}
-            className="group w-[74px] py-2 rounded-xl hover:bg-white/[0.04] flex flex-col items-center gap-2 transition-colors"
-          >
-            <span className="w-12 h-12 rounded-full bg-zinc-900/85 border border-zinc-800 group-hover:border-red-500/60 group-hover:bg-red-950/35 flex items-center justify-center transition-all shadow-sm">
-              <ShortcutIcon id="tools" />
-            </span>
-            <span className="text-[11px] text-zinc-300 group-hover:text-white truncate max-w-full">
-              All Tools
-            </span>
-          </button>
-        </div>
       </div>
 
       {/* Minimal Google-style quiet footer */}
-      <footer className="pb-1 flex flex-wrap items-center justify-between gap-3 text-[11px] text-zinc-500">
+      <footer className="pb-1.5 px-1 flex flex-wrap items-center justify-between gap-3 text-[11px] text-zinc-500">
         <span>RedLoop Browser · Cyber, Tools &amp; Tech</span>
         <div className="flex items-center gap-4">
           <span>SSRF Guard On</span>
