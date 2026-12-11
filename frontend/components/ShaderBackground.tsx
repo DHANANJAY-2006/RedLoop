@@ -48,39 +48,30 @@ void main() {
   vec2 uv = gl_FragCoord.xy / u_res.xy;
   vec2 p  = (gl_FragCoord.xy - 0.5 * u_res.xy) / min(u_res.x, u_res.y);
 
-  float t = u_time * 0.065 * u_motion;
+  float t = u_time * 0.055 * u_motion;
 
-  // Flowing lateral + rising crimson mist (no stagnant center ring).
-  vec2 flow1 = vec2(uv.x * 2.4 + t * 0.55, uv.y * 1.6 - t * 0.35);
-  vec2 flow2 = vec2(uv.x * 3.1 - t * 0.40, uv.y * 2.2 - t * 0.60);
+  // Smooth lateral & rising scarlet mist — zero circular center buildup.
+  vec2 flow1 = vec2(uv.x * 2.1 + t * 0.45, uv.y * 1.4 - t * 0.30);
+  vec2 flow2 = vec2(uv.x * 2.7 - t * 0.35, uv.y * 1.9 - t * 0.50);
   float fogA = fbm(flow1 + vec2(fbm(flow2), 0.0));
-  float fogB = fbm(flow2 * 1.3 + vec2(0.0, fogA * 1.4));
-  float fog = smoothstep(0.28, 0.88, fogA * 0.55 + fogB * 0.45);
+  float fogB = fbm(flow2 * 1.2 + vec2(0.0, fogA * 1.3));
+  float fog = smoothstep(0.32, 0.90, fogA * 0.55 + fogB * 0.45);
 
-  // Upper tactical spotlight beam (subtle Kali-red top-center illumination).
-  float topLight = exp(-dot(uv - vec2(0.5, 0.88), uv - vec2(0.5, 0.88)) * 3.2);
-  float cornerGlow = exp(-dot(uv - vec2(0.14, 0.18), uv - vec2(0.14, 0.18)) * 5.0);
+  // Soft ambient crimson halo near center-top (calm Chrome New Tab light).
+  float halo = exp(-dot(uv - vec2(0.5, 0.62), uv - vec2(0.5, 0.62)) * 2.6);
 
-  vec3 obsidian = vec3(0.016, 0.017, 0.024);
-  vec3 deepCrimson = vec3(0.18, 0.022, 0.036);
-  vec3 scarletMist = vec3(0.58, 0.055, 0.095);
-  vec3 hotCore = vec3(0.90, 0.14, 0.19);
+  vec3 obsidian = vec3(0.024, 0.020, 0.026);
+  vec3 deepCrimson = vec3(0.14, 0.018, 0.032);
+  vec3 scarletMist = vec3(0.46, 0.045, 0.075);
 
   vec3 col = obsidian;
-  col = mix(col, deepCrimson, fog * 0.55 + topLight * 0.25);
-  col += scarletMist * pow(fog, 1.55) * (0.28 + 0.32 * topLight + 0.18 * cornerGlow);
-  col += hotCore * pow(fog, 3.0) * 0.14;
+  col = mix(col, deepCrimson, fog * 0.50 + halo * 0.22);
+  col += scarletMist * pow(fog, 1.7) * (0.20 + 0.28 * halo);
 
-  // Faint Kali cyber tactical coordinate grid & horizon vignette.
-  vec2 gridUv = abs(fract(gl_FragCoord.xy / 48.0 - 0.5) - 0.5) / fwidth(gl_FragCoord.xy / 48.0);
-  float gridLine = 1.0 - min(min(gridUv.x, gridUv.y), 1.0);
-  col += vec3(0.45, 0.06, 0.09) * gridLine * (0.045 + 0.03 * topLight);
+  float edgeVignette = smoothstep(1.45, 0.32, length(p));
+  col *= mix(0.62, 1.0, edgeVignette);
 
-  float edgeVignette = smoothstep(1.38, 0.30, length(p));
-  col *= mix(0.60, 1.0, edgeVignette);
-
-  // Micro film grain
-  float grain = (hash(gl_FragCoord.xy + vec2(t * 45.0, 0.0)) - 0.5) * 0.016;
+  float grain = (hash(gl_FragCoord.xy + vec2(t * 40.0, 0.0)) - 0.5) * 0.014;
   col += grain;
 
   outColor = vec4(max(col, 0.0), 1.0);

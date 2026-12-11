@@ -1,20 +1,26 @@
-"""RedLoop Cyber Browser Smart Search Engine (/api/search).
+"""RedLoop Cyber Browser Smart Search & Webpage Reader Engine (/api/search).
 
-Strictly scoped to cybersecurity tools, live threat intelligence (public IPs,
-malware hashes, CVEs/GHSAs, GitHub repositories, public URLs), and security /
-software engineering technologies. Off-topic non-tech/non-security queries are
-politely rejected with scope guidance.
+Supports two core Chrome-like capabilities strictly scoped to Cybersecurity,
+Tools, Threat Intelligence, and Engineering Technology:
+1. Direct URL Browsing (https://... or domain.tld): fetches public webpage
+   cleanly (SSRF-guarded) and extracts page title, headings, readable text
+   snippets, outbound clickable links, plus quick TLS/HTTP security posture.
+2. Google-Style Search & Threat Intel: routes IPs -> Shodan InternetDB,
+   CVEs/GHSAs -> OSV.dev, Hashes -> MalwareBazaar, Repos -> GitHub API, and
+   Cyber/Tech keywords -> RedLoop Tools + GitHub Repo Search + Wikipedia Tech/Cyber
+   encyclopedia articles. Blocks non-tech/off-topic queries cleanly.
 """
 
 from __future__ import annotations
 
+import html
 import ipaddress
 import re
 import ssl
 import socket
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -25,205 +31,149 @@ CVE_RE = re.compile(r"^(CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4
 IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 HASH_RE = re.compile(r"^([a-fA-F0-9]{32}|[a-fA-F0-9]{64})$")
 REPO_RE = re.compile(r"^(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/.*)?$", re.I)
-PKG_VER_RE = re.compile(r"^(?:(npm|pypi|go|cargo):)?([A-Za-z0-9_.\-/]+)(?:@([A-Za-z0-9_.\-]+))?$", re.I)
 
 RELOOP_TOOLS_INDEX: list[dict[str, Any]] = [
     {
-        "id": "tool-arena",
         "title": "Red-Arena · Autonomous Purple-Team Simulation",
-        "category": "RedLoop Workspace",
+        "breadcrumb": "redloop.sec › tools › red-arena",
+        "category": "RedLoop Tool",
         "view": "arena",
         "subMode": None,
-        "summary": "Runs an autonomous Red AI attacker against an intentionally vulnerable sandbox (/t), while a Blue AI analyst writes a Sigma YAML rule graded against 200 benign access logs.",
-        "tags": ["arena", "purple team", "red team", "blue team", "sigma", "sqli", "path traversal", "brute force", "simulation", "claude", "attack"],
+        "summary": "Runs an autonomous Red AI attacker against a sandboxed target (/t) while Blue AI writes Sigma YAML rules graded against 200 benign traffic logs.",
+        "tags": ["arena", "purple team", "red team", "blue team", "sigma", "sqli", "path traversal", "brute force", "simulation", "attack"],
     },
     {
-        "id": "tool-shield-code",
         "title": "Red-Shield · Code Audit (SAST & Secrets)",
+        "breadcrumb": "redloop.sec › tools › red-shield › code-audit",
         "category": "RedLoop Tool",
         "view": "shield",
         "subMode": "code",
-        "summary": "Multi-file static security analyzer scanning code for AWS/GitHub/AI/Slack secrets, PEM keys, SQL injection, eval(), SSRF, path traversal, JWT bypasses, and DOM XSS with CWE IDs.",
+        "summary": "Multi-file static code analyzer detecting leaked AWS/GitHub/AI/Slack secrets, PEM keys, SQL injection, eval(), SSRF, path traversal, JWT bypasses, and DOM XSS.",
         "tags": ["shield", "sast", "code audit", "secrets", "aws key", "sql injection", "xss", "ssrf", "jwt", "static analysis", "sarif"],
     },
     {
-        "id": "tool-shield-deps",
         "title": "Red-Shield · Dependency CVE Audit (OSV.dev)",
+        "breadcrumb": "redloop.sec › tools › red-shield › dependencies",
         "category": "RedLoop Tool",
         "view": "shield",
         "subMode": "dependencies",
-        "summary": "Parses package.json, package-lock.json, requirements.txt, go.mod, and Cargo.toml manifests against live OSV.dev advisories and generates CycloneDX 1.5 SBOM + OpenVEX evidence.",
+        "summary": "Scans package.json, package-lock.json, requirements.txt, go.mod, and Cargo.toml against live OSV.dev CVEs and exports CycloneDX 1.5 SBOM + OpenVEX.",
         "tags": ["dependencies", "osv", "cve", "sbom", "cyclonedx", "openvex", "npm", "pypi", "package.json", "requirements.txt", "supply chain"],
     },
     {
-        "id": "tool-shield-url",
         "title": "Red-Shield · Live Probe (HTTP / TLS / Headers)",
+        "breadcrumb": "redloop.sec › tools › red-shield › live-probe",
         "category": "RedLoop Tool",
         "view": "shield",
         "subMode": "url",
-        "summary": "SSRF-guarded blackbox HTTP & TLS scanner verifying certificate expiry, HSTS, CSP, X-Frame-Options, cookie flags, untrusted CORS reflection, and exposed /.env or /.git/config paths.",
+        "summary": "Audits live HTTPS TLS certificates, HSTS, CSP, X-Frame-Options, cookie flags, CORS reflection, and exposed /.env or /.git/config paths.",
         "tags": ["live probe", "url", "http", "https", "tls", "ssl", "headers", "csp", "hsts", "cors", "cookies", "dast", "web"],
     },
     {
-        "id": "tool-shield-gh",
         "title": "Red-Shield · GitHub Posture & Actions CI Audit",
+        "breadcrumb": "redloop.sec › tools › red-shield › github-audit",
         "category": "RedLoop Tool",
         "view": "shield",
         "subMode": "github",
-        "summary": "Audits public or private GitHub repos for repository posture, risky .github/workflows patterns (pull_request_target, @main actions, curl|sh), and root manifest CVEs.",
-        "tags": ["github", "actions", "ci", "cd", "workflow", "posture", "repo", "pat", "supply chain"],
+        "summary": "Audits public or private GitHub repos for posture gaps, risky .github/workflows YAML triggers, and dependency CVEs.",
+        "tags": ["github", "actions", "workflow", "posture", "repo", "pat", "supply chain"],
     },
     {
-        "id": "tool-eye",
         "title": "Red-Eye · Digital Forensics & Incident Lab",
-        "category": "RedLoop Workspace",
+        "breadcrumb": "redloop.sec › tools › red-eye",
+        "category": "RedLoop Tool",
         "view": "eye",
         "subMode": None,
-        "summary": "Multi-file artifact ingestion (LOG, JSON, CSV, .REG, XML, .PCAP, .PCAPNG) with SHA-256 chain of custody, 21 MITRE ATT&CK rules, attack chains, Shodan InternetDB & MalwareBazaar IOCs, and Case Copilot.",
+        "summary": "Parses LOG, JSON, CSV, .REG, XML, .PCAP, and .PCAPNG files with SHA-256 chain of custody, 21 MITRE ATT&CK rules, Shodan InternetDB & MalwareBazaar IOCs.",
         "tags": ["eye", "forensics", "dfir", "pcap", "pcapng", "wireshark", "mitre", "shodan", "malwarebazaar", "abuseipdb", "timeline", "rag", "ioc", "anomaly", "log"],
     },
     {
-        "id": "tool-gold",
         "title": "Red-Gold · Behavioral Model & Access Boundaries",
-        "category": "RedLoop Workspace",
+        "breadcrumb": "redloop.sec › tools › red-gold",
+        "category": "RedLoop Tool",
         "view": "gold",
         "subMode": "url",
-        "summary": "Passively crawls public URLs or ingests HAR 1.2 / Nginx logs, sanitizes credentials, reconstructs SYNTRIX workflows, builds GHOSTTRACE Role × Resource matrices, imports Burp/ZAP/SARIF, and scores trust boundaries.",
+        "summary": "Crawls public URLs or sanitizes HAR/Nginx traces, reconstructs SYNTRIX workflows, builds GHOSTTRACE Role × URL permission matrices, and scores trust boundaries.",
         "tags": ["gold", "syntrix", "ghosttrace", "har", "nginx", "burp", "zap", "semgrep", "trivy", "idor", "rbac", "access control", "graph", "crawl"],
     },
     {
-        "id": "tool-gpt",
         "title": "Red-GPT · Security Copilot (Under Construction)",
-        "category": "RedLoop Workspace",
+        "breadcrumb": "redloop.sec › tools › red-gpt",
+        "category": "RedLoop Tool",
         "view": "gpt",
         "subMode": None,
-        "summary": "Planned conversational assistant to explain RedLoop findings and assist detection engineering inside authorized workflows.",
-        "tags": ["gpt", "copilot", "assistant", "ai", "chat"],
+        "summary": "Upcoming conversational assistant for explaining RedLoop findings and tuning detection workflows.",
+        "tags": ["gpt", "copilot", "assistant"],
     },
 ]
 
 TECH_KB: list[dict[str, Any]] = [
     {
         "title": "SQL Injection (SQLi · CWE-89)",
-        "category": "Web Vulnerability",
-        "summary": "Occurs when untrusted user input is concatenated directly into SQL queries, letting attackers alter database logic or dump tables. Always mitigate using parameterized prepared statements.",
+        "breadcrumb": "owasp.org › vulnerabilities › sql-injection",
+        "category": "Vulnerability Theory",
+        "summary": "Occurs when untrusted input is concatenated directly into SQL queries. Mitigate with parameterized prepared statements instead of string concatenation.",
         "recommendedView": "arena",
         "tags": ["sqli", "sql injection", "cwe-89", "database", "sqlite", "postgres", "mysql", "sqlmap"],
     },
     {
         "title": "Cross-Site Scripting (XSS · CWE-79)",
-        "category": "Web Vulnerability",
-        "summary": "Injecting untrusted JavaScript into browser DOM (e.g. innerHTML). Prevent with contextual output encoding, safe React JSX binding, and strict Content-Security-Policy (CSP) headers.",
+        "breadcrumb": "owasp.org › vulnerabilities › xss",
+        "category": "Web Security",
+        "summary": "Injecting untrusted scripts into browser pages. Prevent with contextual escaping, safe framework bindings, and strict Content-Security-Policy (CSP).",
         "recommendedView": "shield",
         "tags": ["xss", "cross site scripting", "innerhtml", "csp", "dom", "cwe-79", "javascript"],
     },
     {
         "title": "Server-Side Request Forgery (SSRF · CWE-918)",
-        "category": "Server Vulnerability",
-        "summary": "Tricking a server into making outbound HTTP requests toward internal hosts (127.0.0.1, RFC1918 networks, or cloud metadata 169.254.169.254). Defend with scheme/DNS IP allowlisting before connecting.",
+        "breadcrumb": "owasp.org › vulnerabilities › ssrf",
+        "category": "Server Security",
+        "summary": "Tricking servers into fetching internal resources (127.0.0.1, RFC1918 IPs, cloud metadata). Prevent via DNS resolution checks and strict URL allowlisting.",
         "recommendedView": "shield",
         "tags": ["ssrf", "server side request forgery", "metadata", "169.254.169.254", "cwe-918", "localhost"],
     },
     {
         "title": "Broken Object Level Authorization / IDOR (OWASP API1)",
-        "category": "Authorization & Logic",
-        "summary": "Allowing an authenticated user to access another account's records simply by modifying an object ID (e.g. /api/orders/1042) without verifying server-side ownership.",
+        "breadcrumb": "owasp.org › api-security › idor-bola",
+        "category": "Access Control",
+        "summary": "Failing to check resource ownership when an authenticated caller swaps an ID (e.g. /orders/1042) to read another user's private records.",
         "recommendedView": "gold",
-        "tags": ["idor", "bola", "access control", "authorization", "owasp", "api", "rbac", "privilege escalation"],
-    },
-    {
-        "title": "Path Traversal / Directory Traversal (CWE-22)",
-        "category": "File System Vulnerability",
-        "summary": "Using '../' dot-dot-slash sequences in filename parameters to escape web roots and read arbitrary files like /etc/passwd or secrets. Mitigate with canonical path resolution checks.",
-        "recommendedView": "arena",
-        "tags": ["path traversal", "directory traversal", "lfi", "cwe-22", "../", "files"],
-    },
-    {
-        "title": "Sigma Detection Rules",
-        "category": "Detection Engineering",
-        "summary": "Open, vendor-neutral YAML signature format for log detections. Write once with selection blocks and modifiers (|contains, |re) and deploy across Splunk, Elastic, Sentinel, or Red-Arena.",
-        "recommendedView": "arena",
-        "tags": ["sigma", "yaml", "siem", "soc", "detection", "rule", "blue team", "splunk", "elastic"],
+        "tags": ["idor", "bola", "access control", "authorization", "owasp", "rbac", "privilege escalation"],
     },
     {
         "title": "MITRE ATT&CK Framework",
+        "breadcrumb": "attack.mitre.org › matrices › enterprise",
         "category": "Threat Intelligence",
-        "summary": "Globally standardized taxonomy of adversary Tactics (why: Persistence, Privilege Escalation, Exfiltration) and Techniques (how: T1110 Brute Force, T1059 Command Execution). Red-Eye runs 21 rules.",
+        "summary": "Global knowledge base mapping real adversary Tactics and Techniques (T1110 Brute Force, T1059 Command Execution, T1486 Impact). Used across Red-Eye.",
         "recommendedView": "eye",
-        "tags": ["mitre", "att&ck", "attack", "tactics", "techniques", "t1110", "t1059", "threat matrix"],
+        "tags": ["mitre", "att&ck", "attack", "tactics", "techniques", "t1110", "t1059"],
     },
     {
-        "title": "PCAP & PCAPNG Packet Captures",
-        "category": "Network Forensics",
-        "summary": "Binary file formats capturing raw network Ethernet/IPv4/TCP/UDP frames (generated by Wireshark or tcpdump). Red-Eye parses both classic .pcap and modern .pcapng blocks purely in Python.",
-        "recommendedView": "eye",
-        "tags": ["pcap", "pcapng", "wireshark", "tcpdump", "packet", "network", "forensics", "tcp", "udp"],
-    },
-    {
-        "title": "OSV.dev, SARIF 2.1.0, CycloneDX SBOM & OpenVEX",
-        "category": "AppSec Standards",
-        "summary": "Open-source security exchange standards: OSV queries CVE advisories, SARIF reports code flaws, CycloneDX inventories all dependencies (SBOM), and OpenVEX declares exploitability.",
-        "recommendedView": "shield",
-        "tags": ["osv", "sarif", "cyclonedx", "sbom", "openvex", "cve", "sca", "trivy", "semgrep"],
-    },
-    {
-        "title": "CORS, HSTS, CSP & HttpOnly Cookies",
-        "category": "Browser & Transport Security",
-        "summary": "Core HTTP browser defenses: HSTS enforces HTTPS, CSP restricts executable scripts, X-Frame-Options blocks clickjacking, CORS controls cross-origin reads, and HttpOnly/SameSite protect session cookies.",
-        "recommendedView": "shield",
-        "tags": ["cors", "hsts", "csp", "cookie", "httponly", "samesite", "headers", "clickjacking", "tls", "ssl", "https"],
-    },
-    {
-        "title": "HAR 1.2 (HTTP Archive) & Nginx Access Logs",
-        "category": "Web Telemetry",
-        "summary": "JSON traces recorded by browser DevTools Network tabs (HAR) or server reverse proxies (Nginx/Apache). Red-Gold sanitizes tokens from these traces to infer workflows and Role × URL boundaries.",
-        "recommendedView": "gold",
-        "tags": ["har", "nginx", "apache", "access log", "devtools", "http archive", "trace"],
-    },
-    {
-        "title": "Kali Linux Security Ecosystem Tools",
-        "category": "Security Tooling Reference",
-        "summary": "Common Kali categories mirrored in RedLoop: Recon (Shodan, Nmap), Web/AppSec (Burp Suite, OWASP ZAP, SQLmap, Semgrep, Trivy -> Red-Shield/Red-Gold), Forensics (Wireshark/tcpdump -> Red-Eye), Purple Sim (Red-Arena).",
-        "recommendedView": "shield",
-        "tags": ["kali", "kali linux", "nmap", "burp", "zap", "metasploit", "hydra", "nikto", "gobuster", "tool", "tools"],
-    },
-    {
-        "title": "FastAPI, Next.js 16, React 19 & Vercel Services",
-        "category": "RedLoop Architecture Stack",
-        "summary": "RedLoop runs a TypeScript + Next.js 16 + Tailwind v4 frontend paired with an async Python 3.12 + FastAPI backend and Flask sandbox, routed together under one domain via vercel.json Services.",
-        "recommendedView": "home",
-        "tags": ["fastapi", "nextjs", "next.js", "react", "typescript", "python", "flask", "tailwind", "vercel", "uvicorn", "architecture", "stack"],
-    },
-    {
-        "title": "JWT (JSON Web Token) Security",
-        "category": "Authentication Technology",
-        "summary": "Signed stateless auth tokens ('eyJ...'). Never verify with 'alg=none' or 'verify_signature=False' (flagged by Red-Shield), and always scrub Bearer JWTs from persisted logs (done by Red-Gold).",
-        "recommendedView": "shield",
-        "tags": ["jwt", "json web token", "oauth", "auth", "authentication", "bearer", "token"],
-    },
-    {
-        "title": "Shodan InternetDB & MalwareBazaar",
-        "category": "Live Threat Intelligence",
-        "summary": "Free real-time security APIs used by Red-Eye and RedLoop Search: Shodan InternetDB exposes open ports/hostnames/CVEs for public IPs, and MalwareBazaar verifies MD5/SHA-256 malware file hashes.",
-        "recommendedView": "eye",
-        "tags": ["shodan", "internetdb", "malwarebazaar", "abuseipdb", "threat intel", "ip", "hash", "malware"],
+        "title": "Sigma Detection Rules (YAML)",
+        "breadcrumb": "sigmahq.io › specification",
+        "category": "Detection Engineering",
+        "summary": "Open, generic YAML signature format allowing defenders to describe suspicious log patterns once and convert them to SIEM queries.",
+        "recommendedView": "arena",
+        "tags": ["sigma", "yaml", "siem", "soc", "detection", "splunk", "elastic"],
     },
 ]
 
 CYBER_TECH_HINT_WORDS = {
-    "security", "cyber", "hack", "exploit", "vuln", "vulnerability", "bug", "attack", "defense",
-    "code", "python", "javascript", "typescript", "react", "next", "nextjs", "fastapi", "flask",
-    "api", "http", "https", "tls", "ssl", "dns", "tcp", "udp", "ip", "port", "firewall", "waf",
-    "linux", "kali", "windows", "registry", "terminal", "shell", "bash", "docker", "vercel", "cloud",
-    "server", "backend", "frontend", "database", "sql", "sqli", "xss", "csrf", "ssrf", "idor",
-    "rce", "lfi", "jwt", "auth", "oauth", "token", "secret", "password", "hash", "sha256", "md5",
-    "cve", "cwe", "osv", "sbom", "sarif", "vex", "openvex", "cyclonedx", "sigma", "mitre", "att&ck",
-    "siem", "soc", "dfir", "forensic", "forensics", "pcap", "pcapng", "wireshark", "tcpdump", "log",
-    "har", "nginx", "apache", "burp", "zap", "semgrep", "trivy", "nmap", "shodan", "malware",
-    "ransomware", "phishing", "botnet", "trojan", "redloop", "arena", "shield", "eye", "gold", "gpt",
-    "syntrix", "ghosttrace", "cors", "csp", "hsts", "cookie", "npm", "pypi", "cargo", "golang",
-    "package", "dependency", "git", "github", "workflow", "ci", "yaml", "json", "regex", "encryption",
-    "ai", "llm", "claude", "gemini", "rag", "tool", "tools", "tech", "technology", "browser",
+    "security", "cyber", "cybersecurity", "hack", "hacking", "exploit", "vuln", "vulnerability", "bug",
+    "attack", "defense", "code", "coding", "programming", "python", "javascript", "typescript", "react",
+    "next", "nextjs", "fastapi", "flask", "api", "http", "https", "tls", "ssl", "dns", "tcp", "udp",
+    "ip", "port", "firewall", "waf", "linux", "kali", "ubuntu", "windows", "registry", "terminal", "shell",
+    "bash", "docker", "kubernetes", "k8s", "vercel", "cloud", "aws", "azure", "gcp", "server", "backend",
+    "frontend", "database", "sql", "sqli", "xss", "csrf", "ssrf", "idor", "bola", "rce", "lfi", "jwt",
+    "auth", "oauth", "token", "secret", "password", "hash", "sha256", "md5", "cve", "cwe", "osv", "sbom",
+    "sarif", "vex", "openvex", "cyclonedx", "sigma", "mitre", "att&ck", "siem", "soc", "dfir", "forensic",
+    "forensics", "pcap", "pcapng", "wireshark", "tcpdump", "log", "har", "nginx", "apache", "burp", "zap",
+    "semgrep", "trivy", "nmap", "shodan", "malware", "ransomware", "phishing", "botnet", "trojan", "hydra",
+    "metasploit", "aircrack", "nikto", "gobuster", "sqlmap", "openssl", "ssh", "redloop", "arena", "shield",
+    "eye", "gold", "gpt", "syntrix", "ghosttrace", "cors", "csp", "hsts", "cookie", "npm", "pypi", "cargo",
+    "golang", "rust", "java", "c++", "package", "dependency", "git", "github", "workflow", "yaml", "json",
+    "regex", "encryption", "cryptography", "ai", "llm", "claude", "gemini", "rag", "tool", "tools", "tech",
+    "technology", "software", "network", "networking", "browser", "web", "appsec", "devsecops",
 }
 
 
@@ -265,6 +215,7 @@ def _match_local_kb(query: str) -> list[dict[str, Any]]:
             {
                 "kind": "tool",
                 "title": t["title"],
+                "breadcrumb": t["breadcrumb"],
                 "badge": t["category"],
                 "summary": t["summary"],
                 "actionView": t["view"],
@@ -272,25 +223,100 @@ def _match_local_kb(query: str) -> list[dict[str, Any]]:
                 "actionLabel": f"Open {t['title'].split('·')[0].strip()} →",
             }
         )
-    for _, k in scored_kb[:5]:
+    for _, k in scored_kb[:4]:
         results.append(
             {
                 "kind": "knowledge",
                 "title": k["title"],
+                "breadcrumb": k["breadcrumb"],
                 "badge": k["category"],
                 "summary": k["summary"],
                 "actionView": k["recommendedView"],
                 "actionSubMode": None,
-                "actionLabel": f"Inspect in Red-{k['recommendedView'].title()} →" if k["recommendedView"] != "home" else "Open Browser Home",
+                "actionLabel": f"Test in Red-{k['recommendedView'].title()} →" if k["recommendedView"] != "home" else "Start Page",
             }
         )
     return results
 
 
-async def _quick_url_preview(raw_url: str) -> dict[str, Any]:
+async def _search_wikipedia_tech(query: str) -> list[dict[str, Any]]:
+    """Fetch real Wikipedia technical summaries for verified cyber/technology queries."""
+    try:
+        async with httpx.AsyncClient(timeout=4.5) as client:
+            r = await client.get(
+                "https://en.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": query,
+                    "format": "json",
+                    "srlimit": 4,
+                },
+                headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
+            )
+            if r.status_code != 200:
+                return []
+            hits = (r.json().get("query") or {}).get("search") or []
+            out: list[dict[str, Any]] = []
+            for h in hits[:3]:
+                title = str(h.get("title") or "")
+                snippet = html.unescape(re.sub(r"<[^>]+>", "", str(h.get("snippet") or ""))).strip()
+                wiki_url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
+                out.append(
+                    {
+                        "kind": "web_article",
+                        "title": f"{title} — Wikipedia",
+                        "breadcrumb": wiki_url,
+                        "badge": "Encyclopedia · Tech Reference",
+                        "summary": snippet + "..." if snippet else "Technical reference article.",
+                        "url": wiki_url,
+                    }
+                )
+            return out
+    except Exception:
+        return []
+
+
+async def _search_github_topics(query: str) -> list[dict[str, Any]]:
+    """Find top public GitHub repositories related to a tool/technology query."""
+    try:
+        async with httpx.AsyncClient(timeout=4.5) as client:
+            r = await client.get(
+                "https://api.github.com/search/repositories",
+                params={"q": query, "sort": "stars", "per_page": 2},
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "RedLoop-SecBrowser"},
+            )
+            if r.status_code != 200:
+                return []
+            items = r.json().get("items") or []
+            out: list[dict[str, Any]] = []
+            for repo in items[:2]:
+                full_name = str(repo.get("full_name") or "")
+                out.append(
+                    {
+                        "kind": "github",
+                        "title": f"{full_name} · GitHub",
+                        "breadcrumb": f"github.com/{full_name}",
+                        "badge": f"{repo.get('language') or 'Open Source'} · ★ {repo.get('stargazers_count', 0)}",
+                        "summary": str(repo.get("description") or "Open-source repository on GitHub."),
+                        "url": str(repo.get("html_url") or f"https://github.com/{full_name}"),
+                        "actionView": "shield",
+                        "actionSubMode": "github",
+                        "actionTarget": full_name,
+                        "actionLabel": "Audit in Red-Shield →",
+                    }
+                )
+            return out
+    except Exception:
+        return []
+
+
+async def _browse_url_reader(raw_url: str) -> dict[str, Any]:
+    """Fetch a public URL safely (SSRF-guarded) and render a browser Reader + Recon page."""
     validated = validate_public_url(raw_url)
     parsed = urlparse(validated)
     host = parsed.hostname or ""
+
     tls_info = None
     if parsed.scheme == "https" and host:
         try:
@@ -299,30 +325,73 @@ async def _quick_url_preview(raw_url: str) -> dict[str, Any]:
                 with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                     cert = ssock.getpeercert() or {}
                     issuer = dict(x[0] for x in cert.get("issuer", ()))
-                    tls_info = f"{ssock.version()} · {issuer.get('organizationName') or issuer.get('commonName') or 'Verified CA'}"
+                    tls_info = f"{ssock.version()} ({issuer.get('organizationName') or issuer.get('commonName') or 'Verified CA'})"
         except Exception as exc:
             tls_info = f"TLS notice: {exc}"
 
     t0 = time.monotonic()
-    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-        resp = await client.get(validated, headers={"User-Agent": "RedLoop-SecBrowser/2.0"})
+    async with httpx.AsyncClient(timeout=7.0, follow_redirects=True, max_redirects=4) as client:
+        try:
+            resp = await client.get(validated, headers={"User-Agent": "RedLoop-SecBrowser/2.0"})
+        except Exception as exc:
+            raise ValueError(f"Unable to reach {validated}: {exc}") from exc
     ms = round((time.monotonic() - t0) * 1000)
 
+    final_url = validate_public_url(str(resp.url))
     hdrs = {k.lower(): v for k, v in resp.headers.items()}
-    present = [h for h in ("strict-transport-security", "content-security-policy", "x-frame-options", "x-content-type-options") if h in hdrs]
-    title_m = re.search(r"<title[^>]*>(.*?)</title>", resp.text[:40_000], re.I | re.S)
-    page_title = re.sub(r"\s+", " ", title_m.group(1)).strip() if title_m else parsed.netloc
+    sec_headers = [
+        h for h in ("strict-transport-security", "content-security-policy", "x-frame-options", "x-content-type-options")
+        if h in hdrs
+    ]
+
+    ct = hdrs.get("content-type", "").lower()
+    raw_body = resp.text[:160_000] if ("text" in ct or "json" in ct or "xml" in ct or "html" in ct) else ""
+
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", raw_body, re.I | re.S)
+    page_title = html.unescape(re.sub(r"\s+", " ", title_m.group(1))).strip() if title_m else urlparse(final_url).netloc
+
+    desc_m = re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']', raw_body, re.I)
+    meta_desc = html.unescape(desc_m.group(1)).strip() if desc_m else ""
+
+    # Strip scripts/styles and extract clean headings & readable paragraphs
+    clean_html = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_body, flags=re.I | re.S)
+    headings = [
+        html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m))).strip()
+        for m in re.findall(r"<h[1-3][^>]*>(.*?)</h[1-3]>", clean_html, flags=re.I | re.S)
+    ]
+    headings = [h for h in headings if 2 <= len(h) <= 140][:8]
+
+    paragraphs = [
+        html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m))).strip()
+        for m in re.findall(r"<(?:p|li)[^>]*>(.*?)</(?:p|li)>", clean_html, flags=re.I | re.S)
+    ]
+    paragraphs = [p for p in paragraphs if len(p) >= 24][:12]
+    if not paragraphs and raw_body and "html" not in ct:
+        paragraphs = [raw_body[:1600]]
+
+    links: list[dict[str, str]] = []
+    seen_links: set[str] = set()
+    for href, label in re.findall(r'<a[^>]+href=["\']([^"\'#][^"\']*)["\'][^>]*>(.*?)</a>', clean_html, flags=re.I | re.S):
+        joined = urljoin(final_url, href.strip())
+        if joined.startswith(("http://", "https://")) and joined not in seen_links:
+            lbl = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", label))).strip() or joined
+            seen_links.add(joined)
+            links.append({"label": lbl[:70], "url": joined})
+            if len(links) >= 14:
+                break
 
     return {
-        "kind": "live_url",
-        "title": f"{page_title} ({validated})",
-        "badge": f"HTTP {resp.status_code} · {ms}ms",
-        "summary": f"Live Target Recon — TLS: {tls_info or 'HTTP (no TLS)'} · Server: {hdrs.get('server', 'hidden')} · Security headers present: {len(present)}/4 ({', '.join(present) or 'none'}).",
-        "targetValue": validated,
-        "actions": [
-            {"label": "Full Scan in Red-Shield Live Probe →", "view": "shield", "subMode": "url", "target": validated},
-            {"label": "Crawl Boundaries in Red-Gold →", "view": "gold", "subMode": "url", "target": validated},
-        ],
+        "url": final_url,
+        "title": page_title,
+        "description": meta_desc,
+        "status": resp.status_code,
+        "latencyMs": ms,
+        "tls": tls_info,
+        "server": hdrs.get("server") or "hidden",
+        "securityHeaders": sec_headers,
+        "headings": headings,
+        "paragraphs": paragraphs,
+        "links": links,
     }
 
 
@@ -332,6 +401,8 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
         raise ValueError("Enter a cybersecurity tool, CVE, IPv4, GitHub repo, hash, or public https:// URL.")
 
     results: list[dict[str, Any]] = []
+    knowledge_card: dict[str, Any] | None = None
+    webpage: dict[str, Any] | None = None
     intent = "tech_or_tool"
     scope_blocked = False
 
@@ -344,31 +415,45 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
             raise ValueError(f"Invalid IPv4 address: {q}") from exc
 
         if not is_public_ip(q):
-            results.append(
-                {
-                    "kind": "intel_ip",
-                    "title": f"{q} — Private / Loopback Address",
-                    "badge": "RFC1918 / LOCAL",
-                    "summary": "This is a non-public internal IP address. RedLoop does not transmit private IPs to external threat feeds.",
-                    "actionView": "eye",
-                    "actionLabel": "Analyze Logs in Red-Eye →",
-                }
-            )
+            knowledge_card = {
+                "title": f"{q} · Private / Loopback Network",
+                "subtitle": "RFC1918 / Localhost Address",
+                "facts": [
+                    {"label": "Scope", "value": "Internal Only (Not Routed Publicly)"},
+                    {"label": "Action", "value": "Use Red-Eye to inspect local logs containing this IP."},
+                ],
+                "actionView": "eye",
+                "actionLabel": "Analyze Logs in Red-Eye →",
+            }
         else:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 r = await client.get(f"https://internetdb.shodan.io/{q}")
                 if r.status_code == 200:
                     d = r.json()
                     ports = ", ".join(str(p) for p in (d.get("ports") or [])) or "none indexed"
-                    hosts = ", ".join(d.get("hostnames") or []) or "no PTR hostnames"
+                    hosts = ", ".join(d.get("hostnames") or []) or "none"
                     vulns = ", ".join(d.get("vulns") or []) or "none listed"
                     tags = ", ".join(d.get("tags") or []) or "none"
+                    knowledge_card = {
+                        "title": q,
+                        "subtitle": "Shodan InternetDB · Live Host Intel",
+                        "facts": [
+                            {"label": "Hostnames", "value": hosts},
+                            {"label": "Open Ports", "value": ports},
+                            {"label": "Tags", "value": tags},
+                            {"label": "Known CVEs", "value": vulns},
+                        ],
+                        "actionView": "eye",
+                        "actionLabel": "Investigate in Red-Eye →",
+                    }
                     results.append(
                         {
                             "kind": "intel_ip",
-                            "title": f"IP Threat Intel · {q}",
-                            "badge": "Shodan InternetDB (Live)",
-                            "summary": f"Hostnames: {hosts} | Open Ports: {ports} | Tags: {tags} | Known CVEs: {vulns}",
+                            "title": f"Shodan InternetDB Host Report — {q}",
+                            "breadcrumb": f"internetdb.shodan.io/{q}",
+                            "badge": "Shodan Live",
+                            "summary": f"Ports: {ports} | Hostnames: {hosts} | CVEs: {vulns}",
+                            "url": f"https://www.shodan.io/host/{q}",
                             "actionView": "eye",
                             "actionLabel": "Open Red-Eye Forensics →",
                         }
@@ -378,8 +463,9 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         {
                             "kind": "intel_ip",
                             "title": f"IP Lookup · {q}",
-                            "badge": f"Shodan HTTP {r.status_code}",
-                            "summary": "No exposed services or historical ports currently indexed in Shodan InternetDB for this IP.",
+                            "breadcrumb": f"internetdb.shodan.io/{q}",
+                            "badge": f"HTTP {r.status_code}",
+                            "summary": "No open ports or services currently indexed in Shodan InternetDB for this IPv4 address.",
                             "actionView": "eye",
                             "actionLabel": "Open Red-Eye Forensics →",
                         }
@@ -394,25 +480,39 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                 j = r.json()
                 if j.get("query_status") == "ok" and j.get("data"):
                     item = j["data"][0]
+                    sig = item.get("signature") or "Flagged Malware"
+                    knowledge_card = {
+                        "title": sig,
+                        "subtitle": "MalwareBazaar · Confirmed Threat Hash",
+                        "facts": [
+                            {"label": "Hash", "value": f"{q[:22]}..."},
+                            {"label": "File Type", "value": str(item.get("file_type") or "unknown")},
+                            {"label": "Tags", "value": ", ".join(item.get("tags") or []) or "none"},
+                        ],
+                        "actionView": "eye",
+                        "actionLabel": "Investigate in Red-Eye →",
+                    }
                     results.append(
                         {
                             "kind": "intel_hash",
-                            "title": f"Malware Match · {item.get('signature') or 'Flagged Sample'}",
-                            "badge": "MalwareBazaar (MALICIOUS)",
-                            "summary": f"Hash: {q[:20]}... | File Type: {item.get('file_type')} | Reporter: {item.get('reporter')} | Tags: {', '.join(item.get('tags') or [])}",
+                            "title": f"MalwareBazaar Match — {sig}",
+                            "breadcrumb": "bazaar.abuse.ch › sample",
+                            "badge": "MALICIOUS",
+                            "summary": f"Signature: {sig} | Type: {item.get('file_type')} | Reporter: {item.get('reporter')}",
                             "actionView": "eye",
-                            "actionLabel": "Investigate in Red-Eye →",
+                            "actionLabel": "Open Red-Eye Forensics →",
                         }
                     )
                 else:
                     results.append(
                         {
                             "kind": "intel_hash",
-                            "title": f"Hash Lookup · {q[:24]}...",
-                            "badge": "MalwareBazaar (Not Found)",
-                            "summary": f"Query status: {j.get('query_status', 'hash_not_found')}. Not present in Abuse.ch MalwareBazaar known-malware feed.",
+                            "title": f"Hash Lookup · {q[:28]}...",
+                            "breadcrumb": "mb-api.abuse.ch › get_info",
+                            "badge": "Not Found in MalwareBazaar",
+                            "summary": f"Query status: {j.get('query_status', 'hash_not_found')}. Hash not listed in Abuse.ch MalwareBazaar known-malware database.",
                             "actionView": "eye",
-                            "actionLabel": "Open Red-Eye Forensics →",
+                            "actionLabel": "Analyze Logs in Red-Eye →",
                         }
                     )
 
@@ -425,34 +525,48 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
             if r.status_code == 200:
                 v = r.json()
                 aliases = ", ".join(v.get("aliases") or []) or "none"
-                pkgs = [str((a.get("package") or {}).get("name") or "") for a in (v.get("affected") or [])[:5]]
-                pkg_txt = ", ".join([p for p in pkgs if p]) or "multiple / see advisory"
+                pkgs = [str((a.get("package") or {}).get("name") or "") for a in (v.get("affected") or [])[:4]]
+                pkg_txt = ", ".join([p for p in pkgs if p]) or "see advisory"
+                knowledge_card = {
+                    "title": str(v.get("id") or vid),
+                    "subtitle": "OSV.dev · Live Vulnerability Advisory",
+                    "facts": [
+                        {"label": "Aliases", "value": aliases},
+                        {"label": "Affected", "value": pkg_txt},
+                    ],
+                    "actionView": "shield",
+                    "actionSubMode": "dependencies",
+                    "actionLabel": "Scan Manifest in Red-Shield →",
+                }
                 results.append(
                     {
                         "kind": "cve",
                         "title": f"{v.get('id')} — {v.get('summary') or 'Security Advisory'}",
-                        "badge": "OSV.dev (Live)",
-                        "summary": f"Aliases: {aliases} | Affected Packages: {pkg_txt} | Details: {str(v.get('details') or '')[:220]}",
+                        "breadcrumb": f"osv.dev › vulnerability › {v.get('id')}",
+                        "badge": "OSV.dev Live",
+                        "summary": str(v.get("details") or v.get("summary") or "")[:260],
+                        "url": f"https://osv.dev/vulnerability/{v.get('id')}",
                         "actionView": "shield",
                         "actionSubMode": "dependencies",
-                        "actionLabel": "Scan Manifest in Red-Shield →",
+                        "actionLabel": "Check Dependencies in Red-Shield →",
                     }
                 )
             else:
                 results.append(
                     {
                         "kind": "cve",
-                        "title": f"Advisory {vid} not found in OSV.dev",
+                        "title": f"Advisory {vid} not indexed in OSV.dev",
+                        "breadcrumb": f"osv.dev › {vid}",
                         "badge": f"HTTP {r.status_code}",
-                        "summary": "Verify the CVE/GHSA identifier format or upload your dependency manifest inside Red-Shield Dependencies.",
+                        "summary": "Verify the CVE/GHSA identifier or upload a manifest inside Red-Shield Dependencies.",
                         "actionView": "shield",
                         "actionSubMode": "dependencies",
                         "actionLabel": "Open Red-Shield Dependencies →",
                     }
                 )
 
-    # 4. GitHub Repository (owner/repo or github.com/owner/repo)
-    elif REPO_RE.match(q) and not q.startswith(("http://", "https://")) or "github.com/" in q.lower():
+    # 4. Direct GitHub Repository (owner/repo or github.com/owner/repo)
+    elif (REPO_RE.match(q) and not q.startswith(("http://", "https://"))) or "github.com/" in q.lower():
         m = REPO_RE.match(q)
         if m:
             intent = "github_repo"
@@ -464,12 +578,27 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                 )
                 if r.status_code == 200:
                     repo = r.json()
+                    knowledge_card = {
+                        "title": str(repo.get("full_name") or slug),
+                        "subtitle": f"GitHub Repository · ★ {repo.get('stargazers_count', 0)}",
+                        "facts": [
+                            {"label": "Language", "value": str(repo.get("language") or "mixed")},
+                            {"label": "Branch", "value": str(repo.get("default_branch") or "main")},
+                            {"label": "License", "value": str((repo.get("license") or {}).get("spdx_id") or "none")},
+                        ],
+                        "actionView": "shield",
+                        "actionSubMode": "github",
+                        "actionTarget": slug,
+                        "actionLabel": "Audit Repo in Red-Shield →",
+                    }
                     results.append(
                         {
                             "kind": "github",
                             "title": f"GitHub · {repo.get('full_name')}",
-                            "badge": f"{repo.get('language') or 'Repo'} · ★ {repo.get('stargazers_count', 0)}",
-                            "summary": f"{repo.get('description') or 'Public repository.'} | Default branch: {repo.get('default_branch')} | License: {(repo.get('license') or {}).get('spdx_id') or 'unspecified'}",
+                            "breadcrumb": f"github.com/{slug}",
+                            "badge": "GitHub Live",
+                            "summary": str(repo.get("description") or "Public GitHub repository."),
+                            "url": f"https://github.com/{slug}",
                             "actionView": "shield",
                             "actionSubMode": "github",
                             "actionTarget": slug,
@@ -481,52 +610,60 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         {
                             "kind": "github",
                             "title": f"GitHub · {slug}",
+                            "breadcrumb": f"github.com/{slug}",
                             "badge": f"HTTP {r.status_code}",
-                            "summary": "Unable to fetch public metadata (private repository or GitHub rate limit). Run audit inside Red-Shield with an optional Personal Access Token.",
+                            "summary": "Could not load public metadata (private repo or rate-limited). Audit using a GitHub PAT inside Red-Shield.",
                             "actionView": "shield",
                             "actionSubMode": "github",
                             "actionTarget": slug,
-                            "actionLabel": f"Audit {slug} in Red-Shield →",
+                            "actionLabel": "Open Red-Shield GitHub Audit →",
                         }
                     )
 
-    # 5. Live URL or Domain (https://... or foo.com / foo.org)
+    # 5. Direct URL / Domain Browsing (https://... or foo.org) -> Live Webpage Reader + Recon
     elif q.startswith(("http://", "https://")) or re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/.*)?", q):
-        intent = "url_probe"
-        results.append(await _quick_url_preview(q))
+        intent = "url_browse"
+        webpage = await _browse_url_reader(q)
 
-    # 6. Strictly Scoped Cybersecurity Tools & Technology Search
+    # 6. Cyber Tools & Technology Google-Style Search
     else:
         local_matches = _match_local_kb(q)
         tokens = set(re.split(r"[\s,:/?=&+\-]+", q.lower()))
         has_cyber_signal = bool(local_matches) or bool(tokens & CYBER_TECH_HINT_WORDS)
+
         if not has_cyber_signal:
             intent = "out_of_scope"
             scope_blocked = True
         else:
             intent = "tech_or_tool"
             results.extend(local_matches)
-            if not results:
-                results.append(
-                    {
-                        "kind": "knowledge",
-                        "title": f"RedLoop Cyber & Tech Index — '{q}'",
-                        "badge": "Security & Tech Scope",
-                        "summary": "This query matches security/technology terminology. Choose a RedLoop module below or search a specific CVE (CVE-2021-44228), public IP (1.1.1.1), GitHub repo (pallets/flask), or https:// URL for live results.",
-                        "actionView": "shield",
-                        "actionLabel": "Open Red-Shield →",
-                    }
-                )
+            wiki_hits = await _search_wikipedia_tech(q)
+            gh_hits = await _search_github_topics(q)
+            results.extend(wiki_hits)
+            results.extend(gh_hits)
+
+            if results and results[0]["kind"] in {"knowledge", "tool", "web_article"}:
+                first = results[0]
+                knowledge_card = {
+                    "title": first["title"].split("—")[0].strip(),
+                    "subtitle": first["badge"],
+                    "facts": [{"label": "Summary", "value": first["summary"]}],
+                    "actionView": first.get("actionView") or "shield",
+                    "actionSubMode": first.get("actionSubMode"),
+                    "actionLabel": first.get("actionLabel") or "Open Tool →",
+                }
 
     return {
         "query": q,
         "intent": intent,
         "scopeBlocked": scope_blocked,
         "scopeMessage": (
-            "RedLoop SecBrowser Search strictly indexes Cybersecurity Tools, Vulnerabilities (CVEs), Threat Indicators (IPs / File Hashes), GitHub Repositories, Public Web Targets, and Engineering Technologies only."
+            "RedLoop Search strictly indexes Cybersecurity Tools, Vulnerabilities (CVEs), Threat Indicators (IPs / Hashes), Public Web Pages, GitHub Repositories, and Engineering Technologies."
             if scope_blocked
             else None
         ),
-        "suggestions": ["1.1.1.1", "GHSA-29mw-wpgm-hmr9", "pallets/flask", "https://example.com", "SQL Injection", "MITRE ATT&CK"],
+        "suggestions": ["wireshark", "1.1.1.1", "GHSA-29mw-wpgm-hmr9", "pallets/flask", "https://example.com", "SQL Injection"],
+        "webpage": webpage,
+        "knowledgeCard": knowledge_card,
         "results": results,
     }
