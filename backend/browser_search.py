@@ -1,14 +1,13 @@
-"""RedLoop Cyber Browser Smart Search & Webpage Reader Engine (/api/search).
+"""RedLoop Cyber Browser Search & Direct Navigation Engine (/api/search).
 
-Supports two core Chrome-like capabilities strictly scoped to Cybersecurity,
-Tools, Threat Intelligence, and Engineering Technology:
-1. Direct URL Browsing (https://... or domain.tld): fetches public webpage
-   cleanly (SSRF-guarded) and extracts page title, headings, readable text
-   snippets, outbound clickable links, plus quick TLS/HTTP security posture.
-2. Google-Style Search & Threat Intel: routes IPs -> Shodan InternetDB,
-   CVEs/GHSAs -> OSV.dev, Hashes -> MalwareBazaar, Repos -> GitHub API, and
-   Cyber/Tech keywords -> RedLoop Tools + GitHub Repo Search + Wikipedia Tech/Cyber
-   encyclopedia articles. Blocks non-tech/off-topic queries cleanly.
+Behaves cleanly like Google Chrome + Google Search:
+- Direct URLs / bare domains (amazon.com, https://example.com): SSRF-validated
+  then returns `redirectUrl` so the browser tab navigates straight to the site.
+- Threat Indicators & Dev Targets: public IPv4 -> Shodan InternetDB,
+  CVE/GHSA -> OSV.dev, MD5/SHA-256 -> MalwareBazaar, owner/repo -> GitHub API.
+- General & Cyber Queries: searches RedLoop tools, cyber knowledge base,
+  live DuckDuckGo Instant Answer, Wikipedia + Wikidata official websites (P856),
+  and GitHub repositories so users can open any website directly in the same tab.
 """
 
 from __future__ import annotations
@@ -16,11 +15,7 @@ from __future__ import annotations
 import html
 import ipaddress
 import re
-import ssl
-import socket
-import time
 from typing import Any
-from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -40,7 +35,7 @@ RELOOP_TOOLS_INDEX: list[dict[str, Any]] = [
         "view": "arena",
         "subMode": None,
         "summary": "Runs an autonomous Red AI attacker against a sandboxed target (/t) while Blue AI writes Sigma YAML rules graded against 200 benign traffic logs.",
-        "tags": ["arena", "purple team", "red team", "blue team", "sigma", "sqli", "path traversal", "brute force", "simulation", "attack"],
+        "tags": ["arena", "purple team", "red team", "blue team", "sigma", "sqli", "path traversal", "brute force", "simulation"],
     },
     {
         "title": "Red-Shield · Code Audit (SAST & Secrets)",
@@ -67,7 +62,7 @@ RELOOP_TOOLS_INDEX: list[dict[str, Any]] = [
         "view": "shield",
         "subMode": "url",
         "summary": "Audits live HTTPS TLS certificates, HSTS, CSP, X-Frame-Options, cookie flags, CORS reflection, and exposed /.env or /.git/config paths.",
-        "tags": ["live probe", "url", "http", "https", "tls", "ssl", "headers", "csp", "hsts", "cors", "cookies", "dast", "web"],
+        "tags": ["live probe", "http", "https", "tls", "ssl", "headers", "csp", "hsts", "cors", "cookies", "dast"],
     },
     {
         "title": "Red-Shield · GitHub Posture & Actions CI Audit",
@@ -85,7 +80,7 @@ RELOOP_TOOLS_INDEX: list[dict[str, Any]] = [
         "view": "eye",
         "subMode": None,
         "summary": "Parses LOG, JSON, CSV, .REG, XML, .PCAP, and .PCAPNG files with SHA-256 chain of custody, 21 MITRE ATT&CK rules, Shodan InternetDB & MalwareBazaar IOCs.",
-        "tags": ["eye", "forensics", "dfir", "pcap", "pcapng", "wireshark", "mitre", "shodan", "malwarebazaar", "abuseipdb", "timeline", "rag", "ioc", "anomaly", "log"],
+        "tags": ["eye", "forensics", "dfir", "pcap", "pcapng", "wireshark", "mitre", "shodan", "malwarebazaar", "abuseipdb", "timeline", "rag", "ioc", "anomaly"],
     },
     {
         "title": "Red-Gold · Behavioral Model & Access Boundaries",
@@ -158,24 +153,6 @@ TECH_KB: list[dict[str, Any]] = [
     },
 ]
 
-CYBER_TECH_HINT_WORDS = {
-    "security", "cyber", "cybersecurity", "hack", "hacking", "exploit", "vuln", "vulnerability", "bug",
-    "attack", "defense", "code", "coding", "programming", "python", "javascript", "typescript", "react",
-    "next", "nextjs", "fastapi", "flask", "api", "http", "https", "tls", "ssl", "dns", "tcp", "udp",
-    "ip", "port", "firewall", "waf", "linux", "kali", "ubuntu", "windows", "registry", "terminal", "shell",
-    "bash", "docker", "kubernetes", "k8s", "vercel", "cloud", "aws", "azure", "gcp", "server", "backend",
-    "frontend", "database", "sql", "sqli", "xss", "csrf", "ssrf", "idor", "bola", "rce", "lfi", "jwt",
-    "auth", "oauth", "token", "secret", "password", "hash", "sha256", "md5", "cve", "cwe", "osv", "sbom",
-    "sarif", "vex", "openvex", "cyclonedx", "sigma", "mitre", "att&ck", "siem", "soc", "dfir", "forensic",
-    "forensics", "pcap", "pcapng", "wireshark", "tcpdump", "log", "har", "nginx", "apache", "burp", "zap",
-    "semgrep", "trivy", "nmap", "shodan", "malware", "ransomware", "phishing", "botnet", "trojan", "hydra",
-    "metasploit", "aircrack", "nikto", "gobuster", "sqlmap", "openssl", "ssh", "redloop", "arena", "shield",
-    "eye", "gold", "gpt", "syntrix", "ghosttrace", "cors", "csp", "hsts", "cookie", "npm", "pypi", "cargo",
-    "golang", "rust", "java", "c++", "package", "dependency", "git", "github", "workflow", "yaml", "json",
-    "regex", "encryption", "cryptography", "ai", "llm", "claude", "gemini", "rag", "tool", "tools", "tech",
-    "technology", "software", "network", "networking", "browser", "web", "appsec", "devsecops",
-}
-
 
 def _match_local_kb(query: str) -> list[dict[str, Any]]:
     ql = query.lower().strip()
@@ -210,7 +187,7 @@ def _match_local_kb(query: str) -> list[dict[str, Any]]:
     scored_kb.sort(key=lambda x: -x[0])
 
     results: list[dict[str, Any]] = []
-    for _, t in scored_tools[:4]:
+    for _, t in scored_tools[:3]:
         results.append(
             {
                 "kind": "tool",
@@ -223,7 +200,7 @@ def _match_local_kb(query: str) -> list[dict[str, Any]]:
                 "actionLabel": f"Open {t['title'].split('·')[0].strip()} →",
             }
         )
-    for _, k in scored_kb[:4]:
+    for _, k in scored_kb[:3]:
         results.append(
             {
                 "kind": "knowledge",
@@ -239,48 +216,150 @@ def _match_local_kb(query: str) -> list[dict[str, Any]]:
     return results
 
 
-async def _search_wikipedia_tech(query: str) -> list[dict[str, Any]]:
-    """Fetch real Wikipedia technical summaries for verified cyber/technology queries."""
+def _pick_best_official_url(urls: list[str]) -> str | None:
+    if not urls:
+        return None
+    # Prefer HTTPS .com or .org shortest URL cleanly
+    scored = sorted(
+        urls,
+        key=lambda u: (
+            0 if u.startswith("https://") else 1,
+            0 if ".com" in u or ".org" in u else 1,
+            len(u),
+        ),
+    )
+    return scored[0]
+
+
+async def _search_web_and_official_sites(query: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Combine live DuckDuckGo Instant Answer + Wikipedia + Wikidata P856 Official Websites."""
+    results: list[dict[str, Any]] = []
+    card: dict[str, Any] | None = None
+    seen_urls: set[str] = set()
+
     try:
-        async with httpx.AsyncClient(timeout=4.5) as client:
-            r = await client.get(
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            # Query Wikipedia + DuckDuckGo in parallel cleanly
+            wiki_resp = await client.get(
                 "https://en.wikipedia.org/w/api.php",
-                params={
-                    "action": "query",
-                    "list": "search",
-                    "srsearch": query,
-                    "format": "json",
-                    "srlimit": 4,
-                },
+                params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 4},
                 headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
             )
-            if r.status_code != 200:
-                return []
-            hits = (r.json().get("query") or {}).get("search") or []
-            out: list[dict[str, Any]] = []
-            for h in hits[:3]:
-                title = str(h.get("title") or "")
-                snippet = html.unescape(re.sub(r"<[^>]+>", "", str(h.get("snippet") or ""))).strip()
-                wiki_url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
-                out.append(
-                    {
-                        "kind": "web_article",
-                        "title": f"{title} — Wikipedia",
-                        "breadcrumb": wiki_url,
-                        "badge": "Encyclopedia · Tech Reference",
-                        "summary": snippet + "..." if snippet else "Technical reference article.",
-                        "url": wiki_url,
-                    }
+            wiki_titles: list[str] = []
+            wiki_rows: list[dict[str, str]] = []
+            if wiki_resp.status_code == 200:
+                for h in (wiki_resp.json().get("query") or {}).get("search") or []:
+                    t = str(h.get("title") or "")
+                    if t:
+                        wiki_titles.append(t)
+                        snippet = html.unescape(re.sub(r"<[^>]+>", "", str(h.get("snippet") or ""))).strip()
+                        wiki_rows.append(
+                            {
+                                "title": t,
+                                "snippet": snippet,
+                                "wikiUrl": f"https://en.wikipedia.org/wiki/{t.replace(' ', '_')}",
+                            }
+                        )
+
+            # Resolve official website URLs (Wikidata P856) for top matching Wikipedia entities
+            if wiki_titles:
+                wd_resp = await client.get(
+                    "https://www.wikidata.org/w/api.php",
+                    params={
+                        "action": "wbgetentities",
+                        "sites": "enwiki",
+                        "titles": "|".join(wiki_titles[:3]),
+                        "props": "claims|descriptions",
+                        "languages": "en",
+                        "format": "json",
+                    },
+                    headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
                 )
-            return out
+                if wd_resp.status_code == 200:
+                    entities = (wd_resp.json().get("entities") or {}).values()
+                    for ent in entities:
+                        claims = ent.get("claims") or {}
+                        p856 = [
+                            str((c.get("mainsnak") or {}).get("datavalue", {}).get("value") or "")
+                            for c in (claims.get("P856") or [])
+                            if isinstance((c.get("mainsnak") or {}).get("datavalue"), dict)
+                        ]
+                        best_url = _pick_best_official_url([u for u in p856 if u.startswith("http")])
+                        if best_url and best_url not in seen_urls:
+                            seen_urls.add(best_url)
+                            desc_en = str(((ent.get("descriptions") or {}).get("en") or {}).get("value") or "Official Website")
+                            results.append(
+                                {
+                                    "kind": "web_official",
+                                    "title": f"{best_url.replace('https://', '').replace('http://', '').rstrip('/')} — Official Site",
+                                    "breadcrumb": best_url,
+                                    "badge": "Official Website",
+                                    "summary": f"{desc_en}. Click to go directly to {best_url}.",
+                                    "url": best_url,
+                                }
+                            )
+                            if not card:
+                                card = {
+                                    "title": query.strip().title(),
+                                    "subtitle": desc_en,
+                                    "facts": [{"label": "Official Site", "value": best_url}],
+                                    "url": best_url,
+                                }
+
+            # DuckDuckGo Instant Answer enrichment
+            ddg_resp = await client.get(
+                "https://api.duckduckgo.com/",
+                params={"q": query, "format": "json", "no_html": 1, "skip_disambig": 1},
+                headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
+            )
+            if ddg_resp.status_code == 200:
+                d = ddg_resp.json()
+                abstract = str(d.get("AbstractText") or "").strip()
+                abs_url = str(d.get("AbstractURL") or "").strip()
+                heading = str(d.get("Heading") or query).strip()
+                if abstract and abs_url and abs_url not in seen_urls:
+                    seen_urls.add(abs_url)
+                    if card:
+                        card["facts"].append({"label": "Overview", "value": abstract[:280]})
+                    else:
+                        card = {
+                            "title": heading,
+                            "subtitle": f"DuckDuckGo · {d.get('AbstractSource') or 'Reference'}",
+                            "facts": [{"label": "Overview", "value": abstract[:300]}],
+                            "url": abs_url,
+                        }
+                    results.append(
+                        {
+                            "kind": "web_article",
+                            "title": f"{heading} ({d.get('AbstractSource') or 'Reference'})",
+                            "breadcrumb": abs_url,
+                            "badge": "DuckDuckGo Instant",
+                            "summary": abstract[:240],
+                            "url": abs_url,
+                        }
+                    )
+
+            for wr in wiki_rows[:3]:
+                if wr["wikiUrl"] not in seen_urls:
+                    seen_urls.add(wr["wikiUrl"])
+                    results.append(
+                        {
+                            "kind": "web_article",
+                            "title": f"{wr['title']} — Wikipedia",
+                            "breadcrumb": wr["wikiUrl"],
+                            "badge": "Wikipedia",
+                            "summary": f"{wr['snippet']}..." if wr["snippet"] else "Reference article.",
+                            "url": wr["wikiUrl"],
+                        }
+                    )
     except Exception:
-        return []
+        pass
+    return card, results
 
 
 async def _search_github_topics(query: str) -> list[dict[str, Any]]:
-    """Find top public GitHub repositories related to a tool/technology query."""
     try:
-        async with httpx.AsyncClient(timeout=4.5) as client:
+        async with httpx.AsyncClient(timeout=4.0) as client:
             r = await client.get(
                 "https://api.github.com/search/repositories",
                 params={"q": query, "sort": "stars", "per_page": 2},
@@ -288,10 +367,10 @@ async def _search_github_topics(query: str) -> list[dict[str, Any]]:
             )
             if r.status_code != 200:
                 return []
-            items = r.json().get("items") or []
             out: list[dict[str, Any]] = []
-            for repo in items[:2]:
+            for repo in (r.json().get("items") or [])[:2]:
                 full_name = str(repo.get("full_name") or "")
+                html_url = str(repo.get("html_url") or f"https://github.com/{full_name}")
                 out.append(
                     {
                         "kind": "github",
@@ -299,7 +378,7 @@ async def _search_github_topics(query: str) -> list[dict[str, Any]]:
                         "breadcrumb": f"github.com/{full_name}",
                         "badge": f"{repo.get('language') or 'Open Source'} · ★ {repo.get('stargazers_count', 0)}",
                         "summary": str(repo.get("description") or "Open-source repository on GitHub."),
-                        "url": str(repo.get("html_url") or f"https://github.com/{full_name}"),
+                        "url": html_url,
                         "actionView": "shield",
                         "actionSubMode": "github",
                         "actionTarget": full_name,
@@ -311,178 +390,28 @@ async def _search_github_topics(query: str) -> list[dict[str, Any]]:
         return []
 
 
-async def _search_duckduckgo_instant(query: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """Query free public DuckDuckGo Instant Answer API (no API key required)."""
-    try:
-        async with httpx.AsyncClient(timeout=4.5) as client:
-            r = await client.get(
-                "https://api.duckduckgo.com/",
-                params={"q": query, "format": "json", "no_html": 1, "skip_disambig": 1},
-                headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
-            )
-            if r.status_code != 200:
-                return None, []
-            d = r.json()
-            out: list[dict[str, Any]] = []
-            card: dict[str, Any] | None = None
-
-            abstract = str(d.get("AbstractText") or "").strip()
-            abs_url = str(d.get("AbstractURL") or "").strip()
-            heading = str(d.get("Heading") or query).strip()
-            if abstract and abs_url:
-                card = {
-                    "title": heading,
-                    "subtitle": f"DuckDuckGo Instant · {d.get('AbstractSource') or 'Reference'}",
-                    "facts": [{"label": "Overview", "value": abstract[:320]}],
-                    "url": abs_url,
-                }
-                out.append(
-                    {
-                        "kind": "web_article",
-                        "title": f"{heading} ({d.get('AbstractSource') or 'DuckDuckGo'})",
-                        "breadcrumb": abs_url,
-                        "badge": "DuckDuckGo Instant",
-                        "summary": abstract[:260],
-                        "url": abs_url,
-                    }
-                )
-
-            for topic in (d.get("RelatedTopics") or [])[:4]:
-                if isinstance(topic, dict) and topic.get("FirstURL") and topic.get("Text"):
-                    furl = str(topic["FirstURL"])
-                    txt = str(topic["Text"])
-                    out.append(
-                        {
-                            "kind": "web_article",
-                            "title": txt.split(" - ")[0][:80],
-                            "breadcrumb": furl,
-                            "badge": "DuckDuckGo Topic",
-                            "summary": txt[:220],
-                            "url": furl,
-                        }
-                    )
-            return card, out
-    except Exception:
-        return None, []
-
-
-async def _browse_url_reader(raw_url: str) -> dict[str, Any]:
-    """Fetch a public URL safely (SSRF-guarded) and render a Privacy Reader + Recon page."""
-    candidate = raw_url.strip()
-    if not candidate.startswith(("http://", "https://")):
-        candidate = f"https://{candidate}"
-    validated = validate_public_url(candidate)
-    parsed = urlparse(validated)
-    host = parsed.hostname or ""
-
-    tls_info = None
-    if parsed.scheme == "https" and host:
-        try:
-            ctx = ssl.create_default_context()
-            with socket.create_connection((host, parsed.port or 443), timeout=3.5) as sock:
-                with ctx.wrap_socket(sock, server_hostname=host) as ssock:
-                    cert = ssock.getpeercert() or {}
-                    issuer = dict(x[0] for x in cert.get("issuer", ()))
-                    tls_info = f"{ssock.version()} ({issuer.get('organizationName') or issuer.get('commonName') or 'Verified CA'})"
-        except Exception as exc:
-            tls_info = f"TLS notice: {exc}"
-
-    t0 = time.monotonic()
-    async with httpx.AsyncClient(timeout=7.5, follow_redirects=True, max_redirects=5) as client:
-        try:
-            resp = await client.get(
-                validated,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (compatible; RedLoop-PrivacyReader/2.0)",
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language": "en-US,en;q=0.9",
-                },
-            )
-        except Exception as exc:
-            raise ValueError(f"Unable to reach {validated}: {exc}") from exc
-    ms = round((time.monotonic() - t0) * 1000)
-
-    final_url = validate_public_url(str(resp.url))
-    hdrs = {k.lower(): v for k, v in resp.headers.items()}
-    sec_headers = [
-        h for h in ("strict-transport-security", "content-security-policy", "x-frame-options", "x-content-type-options")
-        if h in hdrs
-    ]
-
-    xfo = hdrs.get("x-frame-options", "").lower()
-    csp = hdrs.get("content-security-policy", "").lower()
-    frame_blocked = bool(xfo in {"deny", "sameorigin"} or "frame-ancestors" in csp)
-
-    ct = hdrs.get("content-type", "").lower()
-    raw_body = resp.text[:160_000] if ("text" in ct or "json" in ct or "xml" in ct or "html" in ct) else ""
-
-    title_m = re.search(r"<title[^>]*>(.*?)</title>", raw_body, re.I | re.S)
-    page_title = html.unescape(re.sub(r"\s+", " ", title_m.group(1))).strip() if title_m else urlparse(final_url).netloc
-
-    desc_m = re.search(r'<meta[^>]+(?:name|property)=["\'](?:description|og:description)["\'][^>]+content=["\']([^"\']+)["\']', raw_body, re.I)
-    meta_desc = html.unescape(desc_m.group(1)).strip() if desc_m else ""
-
-    bot_gated = bool(
-        resp.status_code in {403, 429, 503}
-        or re.search(r"(captcha|robot check|verify you are human|enable javascript and cookies)", raw_body, re.I)
-    )
-
-    clean_html = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_body, flags=re.I | re.S)
-    headings = [
-        html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m))).strip()
-        for m in re.findall(r"<h[1-3][^>]*>(.*?)</h[1-3]>", clean_html, flags=re.I | re.S)
-    ]
-    headings = [h for h in headings if 2 <= len(h) <= 140][:10]
-
-    paragraphs = [
-        html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m))).strip()
-        for m in re.findall(r"<(?:p|li)[^>]*>(.*?)</(?:p|li)>", clean_html, flags=re.I | re.S)
-    ]
-    paragraphs = [p for p in paragraphs if len(p) >= 24][:14]
-    if not paragraphs and raw_body and "html" not in ct:
-        paragraphs = [raw_body[:1600]]
-
-    links: list[dict[str, str]] = []
-    seen_links: set[str] = set()
-    for href, label in re.findall(r'<a[^>]+href=["\']([^"\'#][^"\']*)["\'][^>]*>(.*?)</a>', clean_html, flags=re.I | re.S):
-        joined = urljoin(final_url, href.strip())
-        if joined.startswith(("http://", "https://")) and joined not in seen_links:
-            lbl = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", label))).strip() or joined
-            seen_links.add(joined)
-            links.append({"label": lbl[:70], "url": joined})
-            if len(links) >= 16:
-                break
-
-    return {
-        "url": final_url,
-        "title": page_title,
-        "description": meta_desc,
-        "status": resp.status_code,
-        "latencyMs": ms,
-        "tls": tls_info,
-        "server": hdrs.get("server") or "hidden",
-        "securityHeaders": sec_headers,
-        "frameAllowed": not frame_blocked,
-        "botGated": bot_gated,
-        "headings": headings,
-        "paragraphs": paragraphs,
-        "links": links,
-    }
-
-
 async def run_browser_search(raw_query: str) -> dict[str, Any]:
     q = (raw_query or "").strip()
     if not q:
-        raise ValueError("Enter a cybersecurity tool, CVE, IPv4, GitHub repo, hash, or public https:// URL.")
+        raise ValueError("Enter a website, search query, CVE, IPv4, GitHub repo, or hash.")
 
     results: list[dict[str, Any]] = []
     knowledge_card: dict[str, Any] | None = None
-    webpage: dict[str, Any] | None = None
-    intent = "tech_or_tool"
-    scope_blocked = False
+    redirect_url: str | None = None
+    intent = "web_search"
 
-    # 1. Public IPv4 Address -> Live Shodan InternetDB
-    if IPV4_RE.match(q):
+    # 1. Direct URL / Domain / host:port -> Validate SSRF safety & return direct redirectUrl
+    if (
+        q.startswith(("http://", "https://"))
+        or re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:/.*)?", q)
+        or re.fullmatch(r"[A-Za-z0-9.-]+:\d{2,5}(?:/.*)?", q)
+    ) and "github.com/" not in q.lower():
+        intent = "direct_redirect"
+        candidate = q if q.startswith(("http://", "https://")) else f"https://{q}"
+        redirect_url = validate_public_url(candidate)
+
+    # 2. Public IPv4 Address -> Live Shodan InternetDB
+    elif IPV4_RE.match(q):
         intent = "ip_intel"
         try:
             ipaddress.ip_address(q)
@@ -493,10 +422,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
             knowledge_card = {
                 "title": f"{q} · Private / Loopback Network",
                 "subtitle": "RFC1918 / Localhost Address",
-                "facts": [
-                    {"label": "Scope", "value": "Internal Only (Not Routed Publicly)"},
-                    {"label": "Action", "value": "Use Red-Eye to inspect local logs containing this IP."},
-                ],
+                "facts": [{"label": "Scope", "value": "Internal Only (Not Routed Publicly)"}],
                 "actionView": "eye",
                 "actionLabel": "Analyze Logs in Red-Eye →",
             }
@@ -508,24 +434,23 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                     ports = ", ".join(str(p) for p in (d.get("ports") or [])) or "none indexed"
                     hosts = ", ".join(d.get("hostnames") or []) or "none"
                     vulns = ", ".join(d.get("vulns") or []) or "none listed"
-                    tags = ", ".join(d.get("tags") or []) or "none"
                     knowledge_card = {
                         "title": q,
                         "subtitle": "Shodan InternetDB · Live Host Intel",
                         "facts": [
                             {"label": "Hostnames", "value": hosts},
                             {"label": "Open Ports", "value": ports},
-                            {"label": "Tags", "value": tags},
                             {"label": "Known CVEs", "value": vulns},
                         ],
+                        "url": f"https://www.shodan.io/host/{q}",
                         "actionView": "eye",
                         "actionLabel": "Investigate in Red-Eye →",
                     }
                     results.append(
                         {
                             "kind": "intel_ip",
-                            "title": f"Shodan InternetDB Host Report — {q}",
-                            "breadcrumb": f"internetdb.shodan.io/{q}",
+                            "title": f"Shodan Host Report — {q}",
+                            "breadcrumb": f"shodan.io/host/{q}",
                             "badge": "Shodan Live",
                             "summary": f"Ports: {ports} | Hostnames: {hosts} | CVEs: {vulns}",
                             "url": f"https://www.shodan.io/host/{q}",
@@ -533,20 +458,8 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                             "actionLabel": "Open Red-Eye Forensics →",
                         }
                     )
-                else:
-                    results.append(
-                        {
-                            "kind": "intel_ip",
-                            "title": f"IP Lookup · {q}",
-                            "breadcrumb": f"internetdb.shodan.io/{q}",
-                            "badge": f"HTTP {r.status_code}",
-                            "summary": "No open ports or services currently indexed in Shodan InternetDB for this IPv4 address.",
-                            "actionView": "eye",
-                            "actionLabel": "Open Red-Eye Forensics →",
-                        }
-                    )
 
-    # 2. Malware Hash (MD5 / SHA-256) -> Live MalwareBazaar
+    # 3. Malware Hash -> Live MalwareBazaar
     elif HASH_RE.match(q):
         intent = "hash_intel"
         async with httpx.AsyncClient(timeout=6.0) as client:
@@ -556,24 +469,14 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                 if j.get("query_status") == "ok" and j.get("data"):
                     item = j["data"][0]
                     sig = item.get("signature") or "Flagged Malware"
-                    knowledge_card = {
-                        "title": sig,
-                        "subtitle": "MalwareBazaar · Confirmed Threat Hash",
-                        "facts": [
-                            {"label": "Hash", "value": f"{q[:22]}..."},
-                            {"label": "File Type", "value": str(item.get("file_type") or "unknown")},
-                            {"label": "Tags", "value": ", ".join(item.get("tags") or []) or "none"},
-                        ],
-                        "actionView": "eye",
-                        "actionLabel": "Investigate in Red-Eye →",
-                    }
                     results.append(
                         {
                             "kind": "intel_hash",
                             "title": f"MalwareBazaar Match — {sig}",
-                            "breadcrumb": "bazaar.abuse.ch › sample",
+                            "breadcrumb": f"bazaar.abuse.ch/browse.php?search=sha256:{q}",
                             "badge": "MALICIOUS",
                             "summary": f"Signature: {sig} | Type: {item.get('file_type')} | Reporter: {item.get('reporter')}",
+                            "url": f"https://bazaar.abuse.ch/browse.php?search={q}",
                             "actionView": "eye",
                             "actionLabel": "Open Red-Eye Forensics →",
                         }
@@ -583,15 +486,15 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         {
                             "kind": "intel_hash",
                             "title": f"Hash Lookup · {q[:28]}...",
-                            "breadcrumb": "mb-api.abuse.ch › get_info",
-                            "badge": "Not Found in MalwareBazaar",
-                            "summary": f"Query status: {j.get('query_status', 'hash_not_found')}. Hash not listed in Abuse.ch MalwareBazaar known-malware database.",
+                            "breadcrumb": "bazaar.abuse.ch",
+                            "badge": "Not Found",
+                            "summary": f"Query status: {j.get('query_status', 'hash_not_found')}. Not present in MalwareBazaar.",
                             "actionView": "eye",
-                            "actionLabel": "Analyze Logs in Red-Eye →",
+                            "actionLabel": "Analyze in Red-Eye →",
                         }
                     )
 
-    # 3. CVE / GHSA / OSV ID -> Live OSV.dev
+    # 4. CVE / GHSA / OSV ID -> Live OSV.dev
     elif CVE_RE.match(q):
         intent = "cve_lookup"
         vid = q.upper() if q.lower().startswith(("cve-", "osv-")) else q
@@ -604,11 +507,12 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                 pkg_txt = ", ".join([p for p in pkgs if p]) or "see advisory"
                 knowledge_card = {
                     "title": str(v.get("id") or vid),
-                    "subtitle": "OSV.dev · Live Vulnerability Advisory",
+                    "subtitle": "OSV.dev · Security Advisory",
                     "facts": [
                         {"label": "Aliases", "value": aliases},
                         {"label": "Affected", "value": pkg_txt},
                     ],
+                    "url": f"https://osv.dev/vulnerability/{v.get('id')}",
                     "actionView": "shield",
                     "actionSubMode": "dependencies",
                     "actionLabel": "Scan Manifest in Red-Shield →",
@@ -626,127 +530,59 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         "actionLabel": "Check Dependencies in Red-Shield →",
                     }
                 )
-            else:
-                results.append(
-                    {
-                        "kind": "cve",
-                        "title": f"Advisory {vid} not indexed in OSV.dev",
-                        "breadcrumb": f"osv.dev › {vid}",
-                        "badge": f"HTTP {r.status_code}",
-                        "summary": "Verify the CVE/GHSA identifier or upload a manifest inside Red-Shield Dependencies.",
-                        "actionView": "shield",
-                        "actionSubMode": "dependencies",
-                        "actionLabel": "Open Red-Shield Dependencies →",
-                    }
-                )
 
-    # 4. Direct GitHub Repository (owner/repo or github.com/owner/repo)
+    # 5. GitHub Repository
     elif (REPO_RE.match(q) and not q.startswith(("http://", "https://"))) or "github.com/" in q.lower():
         m = REPO_RE.match(q)
         if m:
             intent = "github_repo"
             slug = m.group(1)
-            async with httpx.AsyncClient(timeout=6.0) as client:
-                r = await client.get(
-                    f"https://api.github.com/repos/{slug}",
-                    headers={"Accept": "application/vnd.github+json", "User-Agent": "RedLoop-SecBrowser"},
-                )
-                if r.status_code == 200:
-                    repo = r.json()
-                    knowledge_card = {
-                        "title": str(repo.get("full_name") or slug),
-                        "subtitle": f"GitHub Repository · ★ {repo.get('stargazers_count', 0)}",
-                        "facts": [
-                            {"label": "Language", "value": str(repo.get("language") or "mixed")},
-                            {"label": "Branch", "value": str(repo.get("default_branch") or "main")},
-                            {"label": "License", "value": str((repo.get("license") or {}).get("spdx_id") or "none")},
-                        ],
-                        "actionView": "shield",
-                        "actionSubMode": "github",
-                        "actionTarget": slug,
-                        "actionLabel": "Audit Repo in Red-Shield →",
-                    }
+            gh_url = f"https://github.com/{slug}"
+            if q.lower().startswith(("http://", "https://")):
+                redirect_url = validate_public_url(q)
+            else:
+                async with httpx.AsyncClient(timeout=6.0) as client:
+                    r = await client.get(
+                        f"https://api.github.com/repos/{slug}",
+                        headers={"Accept": "application/vnd.github+json", "User-Agent": "RedLoop-SecBrowser"},
+                    )
+                    desc = r.json().get("description") if r.status_code == 200 else "GitHub repository."
+                    stars = r.json().get("stargazers_count", 0) if r.status_code == 200 else 0
                     results.append(
                         {
                             "kind": "github",
-                            "title": f"GitHub · {repo.get('full_name')}",
+                            "title": f"GitHub · {slug}",
                             "breadcrumb": f"github.com/{slug}",
-                            "badge": "GitHub Live",
-                            "summary": str(repo.get("description") or "Public GitHub repository."),
-                            "url": f"https://github.com/{slug}",
+                            "badge": f"★ {stars}" if stars else "GitHub",
+                            "summary": str(desc or "Public GitHub repository."),
+                            "url": gh_url,
                             "actionView": "shield",
                             "actionSubMode": "github",
                             "actionTarget": slug,
                             "actionLabel": f"Audit {slug} in Red-Shield →",
                         }
                     )
-                else:
-                    results.append(
-                        {
-                            "kind": "github",
-                            "title": f"GitHub · {slug}",
-                            "breadcrumb": f"github.com/{slug}",
-                            "badge": f"HTTP {r.status_code}",
-                            "summary": "Could not load public metadata (private repo or rate-limited). Audit using a GitHub PAT inside Red-Shield.",
-                            "actionView": "shield",
-                            "actionSubMode": "github",
-                            "actionTarget": slug,
-                            "actionLabel": "Open Red-Shield GitHub Audit →",
-                        }
-                    )
 
-    # 5. Direct URL / Domain / host:port Browsing -> Live Privacy Reader + Recon
-    elif (
-        q.startswith(("http://", "https://"))
-        or re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:/.*)?", q)
-        or re.fullmatch(r"[A-Za-z0-9.-]+:\d{2,5}(?:/.*)?", q)
-    ):
-        intent = "url_browse"
-        webpage = await _browse_url_reader(q)
-
-    # 6. Cyber Tools, DuckDuckGo Instant Answer & Technology Search
+    # 6. General & Cyber Web Search -> Official Websites + DuckDuckGo + Wikipedia + RedLoop + GitHub
     else:
         local_matches = _match_local_kb(q)
-        tokens = set(re.split(r"[\s,:/?=&+\-]+", q.lower()))
-        has_cyber_signal = bool(local_matches) or bool(tokens & CYBER_TECH_HINT_WORDS)
+        web_card, web_hits = await _search_web_and_official_sites(q)
+        gh_hits = await _search_github_topics(q)
 
-        if not has_cyber_signal:
-            intent = "out_of_scope"
-            scope_blocked = True
-        else:
-            intent = "tech_or_tool"
-            results.extend(local_matches)
-            ddg_card, ddg_hits = await _search_duckduckgo_instant(q)
-            wiki_hits = await _search_wikipedia_tech(q)
-            gh_hits = await _search_github_topics(q)
-            results.extend(ddg_hits)
-            results.extend(wiki_hits)
-            results.extend(gh_hits)
-
-            if ddg_card:
-                knowledge_card = ddg_card
-            elif results and results[0]["kind"] in {"knowledge", "tool", "web_article"}:
-                first = results[0]
-                knowledge_card = {
-                    "title": first["title"].split("—")[0].strip(),
-                    "subtitle": first["badge"],
-                    "facts": [{"label": "Summary", "value": first["summary"]}],
-                    "actionView": first.get("actionView") or "shield",
-                    "actionSubMode": first.get("actionSubMode"),
-                    "actionLabel": first.get("actionLabel") or "Open Tool →",
-                }
+        # Prioritize direct official website links first, then RedLoop tools, then Wikipedia/DDG, then GitHub
+        official = [x for x in web_hits if x["kind"] == "web_official"]
+        articles = [x for x in web_hits if x["kind"] != "web_official"]
+        results.extend(official)
+        results.extend(local_matches)
+        results.extend(articles)
+        results.extend(gh_hits)
+        knowledge_card = web_card
 
     return {
         "query": q,
         "intent": intent,
-        "scopeBlocked": scope_blocked,
-        "scopeMessage": (
-            "RedLoop Search strictly indexes Cybersecurity Tools, Vulnerabilities (CVEs), Threat Indicators (IPs / Hashes), Public Web Pages, GitHub Repositories, and Engineering Technologies."
-            if scope_blocked
-            else None
-        ),
-        "suggestions": ["wireshark", "1.1.1.1", "GHSA-29mw-wpgm-hmr9", "pallets/flask", "https://example.com", "SQL Injection"],
-        "webpage": webpage,
+        "redirectUrl": redirect_url,
+        "scopeBlocked": False,
         "knowledgeCard": knowledge_card,
         "results": results,
     }
