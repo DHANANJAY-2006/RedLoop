@@ -22,6 +22,7 @@ type KnowledgeCard = {
   title: string;
   subtitle: string;
   facts: { label: string; value: string }[];
+  url?: string;
   actionView?: BrowserTargetView;
   actionSubMode?: string | null;
   actionTarget?: string;
@@ -37,6 +38,8 @@ type WebpageData = {
   tls?: string | null;
   server: string;
   securityHeaders: string[];
+  frameAllowed?: boolean;
+  botGated?: boolean;
   headings: string[];
   paragraphs: string[];
   links: { label: string; url: string }[];
@@ -68,6 +71,7 @@ export function SearchResultsView({
   const [loading, setLoading] = useState(() => Boolean(query.trim()));
   const [error, setError] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
+  const [embedLive, setEmbedLive] = useState(false);
 
   useEffect(() => {
     if (!query.trim()) return;
@@ -132,11 +136,11 @@ export function SearchResultsView({
     const wp = data.webpage;
     return (
       <div className="max-w-5xl mx-auto py-3 space-y-5 pl-fade-rise">
-        {/* Browser Page Security & Inspection Strip */}
+        {/* Browser Page Security & Privacy Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 pb-3 text-xs">
           <div className="flex flex-wrap items-center gap-2 font-mono">
             <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              HTTP {wp.status} · {wp.latencyMs}ms
+              Privacy Reader · HTTP {wp.status} ({wp.latencyMs}ms)
             </span>
             {wp.tls && <span className="text-zinc-400">{wp.tls}</span>}
             <span className="text-zinc-500">
@@ -145,6 +149,15 @@ export function SearchResultsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {wp.frameAllowed && (
+              <button
+                type="button"
+                onClick={() => setEmbedLive((v) => !v)}
+                className="px-3 py-1 rounded-full bg-zinc-900 hover:border-zinc-600 border border-zinc-700 text-xs text-zinc-200 transition-colors"
+              >
+                {embedLive ? "Privacy Reader View" : "Try Live Frame"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenTool("shield", { subMode: "url", target: wp.url })}
@@ -162,72 +175,108 @@ export function SearchResultsView({
             <a
               href={wp.url}
               target="_blank"
-              rel="noreferrer"
-              className="px-3 py-1 rounded-full border border-zinc-800 text-zinc-400 hover:text-zinc-200 text-xs"
+              rel="noreferrer noopener"
+              className="px-3 py-1 rounded-full border border-zinc-800 text-zinc-300 hover:text-white text-xs"
             >
-              Open Tab ↗
+              Open Full Site ↗
             </a>
           </div>
         </div>
 
-        {/* Rendered Reader Document */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <article className="lg:col-span-8 space-y-4">
-            <div className="space-y-1">
-              <div className="font-mono text-xs text-zinc-500 truncate">{wp.url}</div>
-              <h1 className="text-2xl md:text-3xl font-semibold text-zinc-100">{wp.title}</h1>
-              {wp.description && (
-                <p className="text-sm text-zinc-400 leading-relaxed">{wp.description}</p>
-              )}
-            </div>
-
-            {wp.headings.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {wp.headings.map((h) => (
-                  <span
-                    key={h}
-                    className="px-2.5 py-0.5 rounded-full border border-zinc-800 bg-zinc-900/60 text-[11px] text-zinc-300"
-                  >
-                    {h}
-                  </span>
-                ))}
+        {embedLive && wp.frameAllowed ? (
+          <div className="rounded-xl overflow-hidden border border-zinc-800 bg-white">
+            <iframe
+              src={wp.url}
+              title={wp.title}
+              sandbox="allow-scripts allow-same-origin allow-forms"
+              referrerPolicy="no-referrer"
+              className="w-full h-[72vh]"
+            />
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <article className="lg:col-span-8 space-y-4">
+              <div className="space-y-1">
+                <div className="font-mono text-xs text-zinc-500 truncate">{wp.url}</div>
+                <h1 className="text-2xl md:text-3xl font-semibold text-zinc-100">{wp.title}</h1>
+                {wp.description && (
+                  <p className="text-sm text-zinc-400 leading-relaxed">{wp.description}</p>
+                )}
               </div>
-            )}
 
-            <div className="space-y-3 pt-2 text-sm text-zinc-300 leading-relaxed">
-              {wp.paragraphs.length === 0 ? (
-                <p className="text-zinc-500 italic">
-                  This endpoint returned minimal extractable body text (or uses client-side rendering). Use Red-Shield Live Probe or Red-Gold Crawler for deeper inspection.
-                </p>
+              {(wp.botGated || wp.paragraphs.length === 0) && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-4 text-xs text-zinc-300 space-y-2">
+                  <div className="font-mono uppercase tracking-wider text-amber-300 text-[10px]">
+                    Interactive JS / Embedded Protection Notice
+                  </div>
+                  <p className="leading-relaxed">
+                    This website uses client-side rendering, anti-bot verification, or framing restrictions (X-Frame-Options) that prevent plain server-side text extraction. Open it directly in a standalone tab without leaking referrer info:
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <a
+                      href={wp.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="px-3.5 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/35 border border-red-500/50 text-red-200 font-medium"
+                    >
+                      Open {wp.title} in New Browser Tab ↗
+                    </a>
+                    <a
+                      href={`https://duckduckgo.com/?q=${encodeURIComponent(wp.url)}`}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="px-3.5 py-1.5 rounded-lg border border-zinc-700 hover:border-zinc-500 text-zinc-300"
+                    >
+                      Search via DuckDuckGo ↗
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {wp.headings.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {wp.headings.map((h) => (
+                    <span
+                      key={h}
+                      className="px-2.5 py-0.5 rounded-full border border-zinc-800 bg-zinc-900/60 text-[11px] text-zinc-300"
+                    >
+                      {h}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {wp.paragraphs.length > 0 && (
+                <div className="space-y-3 pt-2 text-sm text-zinc-300 leading-relaxed">
+                  {wp.paragraphs.map((para, idx) => <p key={idx}>{para}</p>)}
+                </div>
+              )}
+            </article>
+
+            <aside className="lg:col-span-4 rounded-xl border border-zinc-800/90 bg-zinc-950/75 p-4 space-y-3">
+              <div className="text-xs font-mono uppercase tracking-wider text-zinc-400">
+                Page Links ({wp.links.length})
+              </div>
+              {wp.links.length === 0 ? (
+                <div className="text-xs text-zinc-500">No plain HTML links extracted.</div>
               ) : (
-                wp.paragraphs.map((para, idx) => <p key={idx}>{para}</p>)
+                <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                  {wp.links.map((lk) => (
+                    <button
+                      key={lk.url}
+                      type="button"
+                      onClick={() => onSearch(lk.url)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-900 text-xs transition-colors group"
+                    >
+                      <div className="text-red-300 group-hover:underline truncate">{lk.label}</div>
+                      <div className="font-mono text-[10px] text-zinc-500 truncate">{lk.url}</div>
+                    </button>
+                  ))}
+                </div>
               )}
-            </div>
-          </article>
-
-          <aside className="lg:col-span-4 rounded-xl border border-zinc-800/90 bg-zinc-950/75 p-4 space-y-3">
-            <div className="text-xs font-mono uppercase tracking-wider text-zinc-400">
-              Page Links ({wp.links.length})
-            </div>
-            {wp.links.length === 0 ? (
-              <div className="text-xs text-zinc-500">No same/outbound HTTP links detected.</div>
-            ) : (
-              <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
-                {wp.links.map((lk) => (
-                  <button
-                    key={lk.url}
-                    type="button"
-                    onClick={() => onSearch(lk.url)}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-900 text-xs transition-colors group"
-                  >
-                    <div className="text-red-300 group-hover:underline truncate">{lk.label}</div>
-                    <div className="font-mono text-[10px] text-zinc-500 truncate">{lk.url}</div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </aside>
-        </div>
+            </aside>
+          </div>
+        )}
       </div>
     );
   }
@@ -244,7 +293,7 @@ export function SearchResultsView({
             No cybersecurity tool, threat, or technology match for &ldquo;{query}&rdquo;
           </h2>
           <p className="text-sm text-zinc-400 leading-relaxed">{data.scopeMessage}</p>
-          <div className="flex flex-wrap gap-2 pt-2">
+          <div className="flex flex-wrap items-center gap-2 pt-2">
             {data.suggestions.map((s) => (
               <button
                 key={s}
@@ -255,6 +304,14 @@ export function SearchResultsView({
                 {s}
               </button>
             ))}
+            <a
+              href={`https://duckduckgo.com/?q=${encodeURIComponent(query)}`}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="px-3 py-1 rounded-full border border-red-500/40 bg-red-950/30 hover:bg-red-950/50 text-xs text-red-200 transition-colors"
+            >
+              Search Web via DuckDuckGo ↗
+            </a>
           </div>
         </div>
       </div>
@@ -264,30 +321,41 @@ export function SearchResultsView({
   // ==================== GOOGLE-STYLE SERP RESULTS VIEW ====================
   return (
     <div className="max-w-5xl mx-auto py-2 space-y-5 pl-fade-rise">
-      {/* Google-style result tabs */}
-      <div className="flex items-center gap-6 border-b border-zinc-800/80 text-xs text-zinc-400">
-        {(
-          [
-            ["all", "All"],
-            ["tools", "Security Tools"],
-            ["intel", "Threat Intel & CVEs"],
-            ["web", "Docs & Tech"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setFilterTab(id)}
-            className={[
-              "pb-2.5 border-b-2 transition-colors",
-              filterTab === id
-                ? "border-red-500 text-red-300 font-medium"
-                : "border-transparent hover:text-zinc-200",
-            ].join(" ")}
-          >
-            {label}
-          </button>
-        ))}
+      {/* Google-style result tabs + DuckDuckGo Privacy Handoff */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 text-xs text-zinc-400">
+        <div className="flex items-center gap-6">
+          {(
+            [
+              ["all", "All"],
+              ["tools", "Security Tools"],
+              ["intel", "Threat Intel & CVEs"],
+              ["web", "Docs & Tech"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilterTab(id)}
+              className={[
+                "pb-2.5 border-b-2 transition-colors",
+                filterTab === id
+                  ? "border-red-500 text-red-300 font-medium"
+                  : "border-transparent hover:text-zinc-200",
+              ].join(" ")}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <a
+          href={`https://duckduckgo.com/?q=${encodeURIComponent(query)}`}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="pb-2 text-[11px] font-mono text-zinc-400 hover:text-red-300 transition-colors"
+        >
+          Search via DuckDuckGo ↗
+        </a>
       </div>
 
       <div className="text-xs text-zinc-500">
@@ -371,6 +439,16 @@ export function SearchResultsView({
                 </div>
               ))}
             </div>
+
+            {data.knowledgeCard.url && (
+              <button
+                type="button"
+                onClick={() => onSearch(data.knowledgeCard!.url!)}
+                className="w-full mt-2 py-2 rounded-lg border border-zinc-700 hover:border-red-500/50 text-xs font-medium text-zinc-200 transition-colors"
+              >
+                Open Official Page in Reader →
+              </button>
+            )}
 
             {data.knowledgeCard.actionView && data.knowledgeCard.actionLabel && (
               <button

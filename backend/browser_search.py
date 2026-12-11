@@ -311,9 +311,67 @@ async def _search_github_topics(query: str) -> list[dict[str, Any]]:
         return []
 
 
+async def _search_duckduckgo_instant(query: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Query free public DuckDuckGo Instant Answer API (no API key required)."""
+    try:
+        async with httpx.AsyncClient(timeout=4.5) as client:
+            r = await client.get(
+                "https://api.duckduckgo.com/",
+                params={"q": query, "format": "json", "no_html": 1, "skip_disambig": 1},
+                headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
+            )
+            if r.status_code != 200:
+                return None, []
+            d = r.json()
+            out: list[dict[str, Any]] = []
+            card: dict[str, Any] | None = None
+
+            abstract = str(d.get("AbstractText") or "").strip()
+            abs_url = str(d.get("AbstractURL") or "").strip()
+            heading = str(d.get("Heading") or query).strip()
+            if abstract and abs_url:
+                card = {
+                    "title": heading,
+                    "subtitle": f"DuckDuckGo Instant · {d.get('AbstractSource') or 'Reference'}",
+                    "facts": [{"label": "Overview", "value": abstract[:320]}],
+                    "url": abs_url,
+                }
+                out.append(
+                    {
+                        "kind": "web_article",
+                        "title": f"{heading} ({d.get('AbstractSource') or 'DuckDuckGo'})",
+                        "breadcrumb": abs_url,
+                        "badge": "DuckDuckGo Instant",
+                        "summary": abstract[:260],
+                        "url": abs_url,
+                    }
+                )
+
+            for topic in (d.get("RelatedTopics") or [])[:4]:
+                if isinstance(topic, dict) and topic.get("FirstURL") and topic.get("Text"):
+                    furl = str(topic["FirstURL"])
+                    txt = str(topic["Text"])
+                    out.append(
+                        {
+                            "kind": "web_article",
+                            "title": txt.split(" - ")[0][:80],
+                            "breadcrumb": furl,
+                            "badge": "DuckDuckGo Topic",
+                            "summary": txt[:220],
+                            "url": furl,
+                        }
+                    )
+            return card, out
+    except Exception:
+        return None, []
+
+
 async def _browse_url_reader(raw_url: str) -> dict[str, Any]:
-    """Fetch a public URL safely (SSRF-guarded) and render a browser Reader + Recon page."""
-    validated = validate_public_url(raw_url)
+    """Fetch a public URL safely (SSRF-guarded) and render a Privacy Reader + Recon page."""
+    candidate = raw_url.strip()
+    if not candidate.startswith(("http://", "https://")):
+        candidate = f"https://{candidate}"
+    validated = validate_public_url(candidate)
     parsed = urlparse(validated)
     host = parsed.hostname or ""
 
@@ -330,9 +388,16 @@ async def _browse_url_reader(raw_url: str) -> dict[str, Any]:
             tls_info = f"TLS notice: {exc}"
 
     t0 = time.monotonic()
-    async with httpx.AsyncClient(timeout=7.0, follow_redirects=True, max_redirects=4) as client:
+    async with httpx.AsyncClient(timeout=7.5, follow_redirects=True, max_redirects=5) as client:
         try:
-            resp = await client.get(validated, headers={"User-Agent": "RedLoop-SecBrowser/2.0"})
+            resp = await client.get(
+                validated,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (compatible; RedLoop-PrivacyReader/2.0)",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
         except Exception as exc:
             raise ValueError(f"Unable to reach {validated}: {exc}") from exc
     ms = round((time.monotonic() - t0) * 1000)
@@ -344,28 +409,36 @@ async def _browse_url_reader(raw_url: str) -> dict[str, Any]:
         if h in hdrs
     ]
 
+    xfo = hdrs.get("x-frame-options", "").lower()
+    csp = hdrs.get("content-security-policy", "").lower()
+    frame_blocked = bool(xfo in {"deny", "sameorigin"} or "frame-ancestors" in csp)
+
     ct = hdrs.get("content-type", "").lower()
     raw_body = resp.text[:160_000] if ("text" in ct or "json" in ct or "xml" in ct or "html" in ct) else ""
 
     title_m = re.search(r"<title[^>]*>(.*?)</title>", raw_body, re.I | re.S)
     page_title = html.unescape(re.sub(r"\s+", " ", title_m.group(1))).strip() if title_m else urlparse(final_url).netloc
 
-    desc_m = re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']', raw_body, re.I)
+    desc_m = re.search(r'<meta[^>]+(?:name|property)=["\'](?:description|og:description)["\'][^>]+content=["\']([^"\']+)["\']', raw_body, re.I)
     meta_desc = html.unescape(desc_m.group(1)).strip() if desc_m else ""
 
-    # Strip scripts/styles and extract clean headings & readable paragraphs
+    bot_gated = bool(
+        resp.status_code in {403, 429, 503}
+        or re.search(r"(captcha|robot check|verify you are human|enable javascript and cookies)", raw_body, re.I)
+    )
+
     clean_html = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_body, flags=re.I | re.S)
     headings = [
         html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m))).strip()
         for m in re.findall(r"<h[1-3][^>]*>(.*?)</h[1-3]>", clean_html, flags=re.I | re.S)
     ]
-    headings = [h for h in headings if 2 <= len(h) <= 140][:8]
+    headings = [h for h in headings if 2 <= len(h) <= 140][:10]
 
     paragraphs = [
         html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m))).strip()
         for m in re.findall(r"<(?:p|li)[^>]*>(.*?)</(?:p|li)>", clean_html, flags=re.I | re.S)
     ]
-    paragraphs = [p for p in paragraphs if len(p) >= 24][:12]
+    paragraphs = [p for p in paragraphs if len(p) >= 24][:14]
     if not paragraphs and raw_body and "html" not in ct:
         paragraphs = [raw_body[:1600]]
 
@@ -377,7 +450,7 @@ async def _browse_url_reader(raw_url: str) -> dict[str, Any]:
             lbl = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", label))).strip() or joined
             seen_links.add(joined)
             links.append({"label": lbl[:70], "url": joined})
-            if len(links) >= 14:
+            if len(links) >= 16:
                 break
 
     return {
@@ -389,6 +462,8 @@ async def _browse_url_reader(raw_url: str) -> dict[str, Any]:
         "tls": tls_info,
         "server": hdrs.get("server") or "hidden",
         "securityHeaders": sec_headers,
+        "frameAllowed": not frame_blocked,
+        "botGated": bot_gated,
         "headings": headings,
         "paragraphs": paragraphs,
         "links": links,
@@ -620,12 +695,16 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         }
                     )
 
-    # 5. Direct URL / Domain Browsing (https://... or foo.org) -> Live Webpage Reader + Recon
-    elif q.startswith(("http://", "https://")) or re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/.*)?", q):
+    # 5. Direct URL / Domain / host:port Browsing -> Live Privacy Reader + Recon
+    elif (
+        q.startswith(("http://", "https://"))
+        or re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:/.*)?", q)
+        or re.fullmatch(r"[A-Za-z0-9.-]+:\d{2,5}(?:/.*)?", q)
+    ):
         intent = "url_browse"
         webpage = await _browse_url_reader(q)
 
-    # 6. Cyber Tools & Technology Google-Style Search
+    # 6. Cyber Tools, DuckDuckGo Instant Answer & Technology Search
     else:
         local_matches = _match_local_kb(q)
         tokens = set(re.split(r"[\s,:/?=&+\-]+", q.lower()))
@@ -637,12 +716,16 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
         else:
             intent = "tech_or_tool"
             results.extend(local_matches)
+            ddg_card, ddg_hits = await _search_duckduckgo_instant(q)
             wiki_hits = await _search_wikipedia_tech(q)
             gh_hits = await _search_github_topics(q)
+            results.extend(ddg_hits)
             results.extend(wiki_hits)
             results.extend(gh_hits)
 
-            if results and results[0]["kind"] in {"knowledge", "tool", "web_article"}:
+            if ddg_card:
+                knowledge_card = ddg_card
+            elif results and results[0]["kind"] in {"knowledge", "tool", "web_article"}:
                 first = results[0]
                 knowledge_card = {
                     "title": first["title"].split("—")[0].strip(),
