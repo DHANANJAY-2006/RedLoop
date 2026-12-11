@@ -79,9 +79,9 @@ export function HomeShowcase({
   };
 
   return (
-    <div className="min-h-[calc(100vh-110px)] flex flex-col justify-between pl-fade-rise">
-      {/* Top-right Chrome New Tab subtle links */}
-      <div className="flex items-center justify-end gap-5 pt-2 px-1 text-xs text-zinc-400">
+    <div className="min-h-[calc(100vh-104px)] w-full flex flex-col justify-between pl-fade-rise">
+      {/* Top-right Chrome New Tab links flush right */}
+      <div className="w-full flex items-center justify-end gap-5 pt-1 text-xs text-zinc-300">
         <button
           type="button"
           onClick={() => onSelectView("arena")}
@@ -152,7 +152,7 @@ export function HomeShowcase({
             <input
               value={heroQuery}
               onChange={(e) => setHeroQuery(e.target.value)}
-              placeholder="Search cybersecurity tools, CVEs, IPs, tech, or enter a URL"
+              placeholder="Search RedLoop or enter any website (e.g. amazon.com)"
               className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-400 focus:outline-none min-w-0"
             />
 
@@ -180,14 +180,14 @@ export function HomeShowcase({
         </form>
       </div>
 
-      {/* Minimal Google-style quiet footer */}
-      <footer className="pb-1.5 px-1 flex flex-wrap items-center justify-between gap-3 text-[11px] text-zinc-500">
+      {/* Minimal Google-style footer flush left & flush right */}
+      <footer className="w-full pb-1.5 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
         <span>RedLoop Browser · Cyber, Tools &amp; Tech</span>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-5">
           <span>SSRF Guard On</span>
           <a
             href="https://github.com/DHANANJAY-2006/RedLoop"
-            className="hover:text-zinc-300 transition-colors"
+            className="hover:text-white transition-colors"
           >
             GitHub
           </a>

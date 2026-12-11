@@ -630,13 +630,19 @@ export function SecBrowserShell() {
       )}
 
       {/* ==================== BROWSER VIEWPORT ==================== */}
-      <main className="flex-1 px-4 md:px-6 py-3 mx-auto w-full max-w-7xl">
+      <main className="flex-1 w-full">
         {tabs.map((tab) => {
           const isVisible = tab.id === activeTab.id;
           return (
             <div
               key={`${tab.id}-${tab.reloadKey}`}
-              className={isVisible ? "block h-full" : "hidden"}
+              className={
+                isVisible
+                  ? tab.view === "home"
+                    ? "block h-full w-full px-4 md:px-6 py-2"
+                    : "block h-full px-4 md:px-6 py-3 mx-auto w-full max-w-7xl"
+                  : "hidden"
+              }
             >
               {tab.view === "home" && (
                 <HomeShowcase
