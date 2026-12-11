@@ -120,13 +120,19 @@ const CHECK_STATUS_STYLE: Record<string, string> = {
   UNOBSERVED: "text-zinc-500",
 };
 
-export function RedGold() {
+export function RedGold({
+  initialMode = "url",
+  initialTarget = "",
+}: {
+  initialMode?: GoldInputMode;
+  initialTarget?: string;
+} = {}) {
   const traceFileRef = useRef<HTMLInputElement>(null);
   const extFileRef = useRef<HTMLInputElement>(null);
 
-  const [inputMode, setInputMode] = useState<GoldInputMode>("url");
+  const [inputMode, setInputMode] = useState<GoldInputMode>(initialMode);
   const [targetName, setTargetName] = useState("");
-  const [targetUrl, setTargetUrl] = useState("");
+  const [targetUrl, setTargetUrl] = useState(initialMode === "url" ? initialTarget : "");
   const [rawTrace, setRawTrace] = useState("");
   const [traceFilename, setTraceFilename] = useState<string | null>(null);
   const [extImport, setExtImport] = useState("");

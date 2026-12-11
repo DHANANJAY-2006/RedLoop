@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from sse_starlette.sse import EventSourceResponse
 from starlette.middleware.wsgi import WSGIMiddleware
 
+from browser_search import run_browser_search
 from forensics import (
     analyze_evidence,
     answer_forensic_question,
@@ -245,6 +246,28 @@ async def gold_analyze(payload: GoldAnalyzeRequest) -> JSONResponse:
             target_url=payload.target_url,
             external_findings_raw=payload.external_findings_raw,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result)
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+
+
+@app.get("/api/search")
+async def search_get(q: str = "") -> JSONResponse:
+    try:
+        result = await run_browser_search(q)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result)
+
+
+@app.post("/api/search")
+async def search_post(payload: SearchRequest) -> JSONResponse:
+    try:
+        result = await run_browser_search(payload.query)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(result)

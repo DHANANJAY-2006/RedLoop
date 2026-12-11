@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RedLoop — continuous purple teaming, autonomous",
+  title: "RedLoop SecBrowser — Cyber Security Intelligence Browser",
   description:
-    "A Red AI agent attacks. A Blue AI agent writes the detection rule. We grade it. Live.",
+    "Kali-Red cybersecurity browser with integrated purple-team simulation, SAST/OSV/HTTP/GitHub scanning, forensics lab, and trust-boundary modeling.",
 };
 
 export default function RootLayout({

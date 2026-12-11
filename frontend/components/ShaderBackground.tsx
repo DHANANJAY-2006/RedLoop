@@ -7,8 +7,8 @@ in vec2 a_pos;
 void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
 `;
 
-// Animated plasma: layered value noise mapped to a crimson → deep red → obsidian
-// palette, with a subtle vignette so foreground content stays readable.
+// Kali-Red cyber atmosphere: directional upper scarlet ambient light +
+// flowing obsidian-crimson volumetric fog + faint tactical coordinate grid.
 const FRAG = `#version 300 es
 precision highp float;
 out vec4 outColor;
@@ -17,8 +17,8 @@ uniform float u_time;
 uniform float u_motion; // 1.0 = animate, 0.0 = static
 
 float hash(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.23);
   return fract(p.x * p.y);
 }
 
@@ -36,9 +36,9 @@ float vnoise(vec2 p) {
 float fbm(vec2 p) {
   float v = 0.0;
   float amp = 0.5;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 4; i++) {
     v += amp * vnoise(p);
-    p *= 2.02;
+    p = p * 2.04 + vec2(1.9, -1.3);
     amp *= 0.5;
   }
   return v;
@@ -48,35 +48,42 @@ void main() {
   vec2 uv = gl_FragCoord.xy / u_res.xy;
   vec2 p  = (gl_FragCoord.xy - 0.5 * u_res.xy) / min(u_res.x, u_res.y);
 
-  float t = u_time * 0.095 * u_motion;
+  float t = u_time * 0.065 * u_motion;
 
-  // Domain-warped fbm — gives the slow drifting blob look.
-  vec2 q = vec2(fbm(p * 1.4 + vec2(0.0, t)),
-                fbm(p * 1.4 + vec2(5.2, -t)));
-  vec2 r = vec2(fbm(p * 1.4 + 2.0 * q + vec2(1.7 + 0.15 * t, 9.2)),
-                fbm(p * 1.4 + 2.0 * q + vec2(8.3, 2.8 - 0.13 * t)));
-  float n = fbm(p * 1.6 + 2.5 * r);
+  // Flowing lateral + rising crimson mist (no stagnant center ring).
+  vec2 flow1 = vec2(uv.x * 2.4 + t * 0.55, uv.y * 1.6 - t * 0.35);
+  vec2 flow2 = vec2(uv.x * 3.1 - t * 0.40, uv.y * 2.2 - t * 0.60);
+  float fogA = fbm(flow1 + vec2(fbm(flow2), 0.0));
+  float fogB = fbm(flow2 * 1.3 + vec2(0.0, fogA * 1.4));
+  float fog = smoothstep(0.28, 0.88, fogA * 0.55 + fogB * 0.45);
 
-  // Palette: deep obsidian-crimson → crimson → bright red, gated by noise.
-  vec3 cDeepRed  = vec3(0.11, 0.02, 0.03);
-  vec3 cCrimson  = vec3(0.52, 0.05, 0.08);
-  vec3 cRed      = vec3(0.92, 0.14, 0.18);
-  vec3 col = mix(cDeepRed, cCrimson, smoothstep(0.30, 0.70, n));
-  col = mix(col, cRed, smoothstep(0.62, 0.92, n) * 0.58);
+  // Upper tactical spotlight beam (subtle Kali-red top-center illumination).
+  float topLight = exp(-dot(uv - vec2(0.5, 0.88), uv - vec2(0.5, 0.88)) * 3.2);
+  float cornerGlow = exp(-dot(uv - vec2(0.14, 0.18), uv - vec2(0.14, 0.18)) * 5.0);
 
-  // Mix toward zinc-950 base so it stays subtle while visibly drifting.
-  vec3 base = vec3(0.035, 0.035, 0.043);
-  col = mix(base, col, 0.62);
+  vec3 obsidian = vec3(0.016, 0.017, 0.024);
+  vec3 deepCrimson = vec3(0.18, 0.022, 0.036);
+  vec3 scarletMist = vec3(0.58, 0.055, 0.095);
+  vec3 hotCore = vec3(0.90, 0.14, 0.19);
 
-  // Radial vignette — darkens edges, brightens center.
-  float v = smoothstep(1.15, 0.25, length(p));
-  col *= mix(0.55, 1.0, v);
+  vec3 col = obsidian;
+  col = mix(col, deepCrimson, fog * 0.55 + topLight * 0.25);
+  col += scarletMist * pow(fog, 1.55) * (0.28 + 0.32 * topLight + 0.18 * cornerGlow);
+  col += hotCore * pow(fog, 3.0) * 0.14;
 
-  // Film grain — keeps it from looking like a flat gradient.
-  float grain = (hash(gl_FragCoord.xy + vec2(t * 60.0, 0.0)) - 0.5) * 0.025;
+  // Faint Kali cyber tactical coordinate grid & horizon vignette.
+  vec2 gridUv = abs(fract(gl_FragCoord.xy / 48.0 - 0.5) - 0.5) / fwidth(gl_FragCoord.xy / 48.0);
+  float gridLine = 1.0 - min(min(gridUv.x, gridUv.y), 1.0);
+  col += vec3(0.45, 0.06, 0.09) * gridLine * (0.045 + 0.03 * topLight);
+
+  float edgeVignette = smoothstep(1.38, 0.30, length(p));
+  col *= mix(0.60, 1.0, edgeVignette);
+
+  // Micro film grain
+  float grain = (hash(gl_FragCoord.xy + vec2(t * 45.0, 0.0)) - 0.5) * 0.016;
   col += grain;
 
-  outColor = vec4(col, 1.0);
+  outColor = vec4(max(col, 0.0), 1.0);
 }
 `;
 

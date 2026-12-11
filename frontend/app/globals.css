@@ -126,140 +126,18 @@ summary::-webkit-details-marker {
   display: none;
 }
 
-/* 3D Red Laptop animation (adapted for RedLoop) */
-.macbook-container {
-  perspective: 800px;
+/* Custom sleek cyber scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
 }
-
-.macbook-inner {
-  transform-style: preserve-3d;
+::-webkit-scrollbar-track {
+  background: rgba(9, 9, 11, 0.6);
 }
-
-.macbook-screen {
-  transform-style: preserve-3d;
-  transform-origin: bottom center;
+::-webkit-scrollbar-thumb {
+  background: rgba(127, 29, 29, 0.55);
+  border-radius: 9999px;
 }
-
-.macbook-screen-face-one {
-  transform: translateZ(2px);
-}
-
-.macbook-body {
-  transform-style: preserve-3d;
-  transform-origin: bottom center;
-  transform: rotateX(-90deg);
-}
-
-.macbook-body-face-one {
-  transform-style: preserve-3d;
-  transform: translateZ(-2px);
-}
-
-.macbook-keyboard {
-  transform-style: preserve-3d;
-}
-
-.macbook-shadow {
-  transform: rotateX(80deg) rotateY(0deg) rotateZ(0deg);
-}
-
-.macbook-key {
-  transform: translateZ(-2px);
-}
-
-.mb-anim-rotate {
-  animation: mb-rotate 8s ease-in-out infinite;
-}
-
-.mb-anim-lid-screen {
-  animation: mb-lid-screen 8s ease-in-out infinite;
-}
-
-.mb-anim-lid-macbody {
-  animation: mb-lid-macbody 8s ease-in-out infinite;
-}
-
-.mb-anim-lid-keyboard-area {
-  animation: mb-lid-keyboard-area 8s ease-in-out infinite;
-}
-
-.mb-anim-screen-shade {
-  animation: mb-screen-shade 8s ease-in-out infinite;
-}
-
-.mb-anim-keys {
-  animation: mb-keys 8s ease-in-out infinite;
-}
-
-.mb-anim-shadow {
-  animation: mb-macbook-shadow 8s ease-in-out infinite;
-}
-
-@keyframes mb-rotate {
-  0%   { transform: rotateX(-20deg) rotateY(0deg) rotateZ(0deg); }
-  5%   { transform: rotateX(-20deg) rotateY(-20deg) rotateZ(0deg); }
-  20%  { transform: rotateX(30deg) rotateY(200deg) rotateZ(0deg); }
-  25%  { transform: rotateX(-60deg) rotateY(150deg) rotateZ(0deg); }
-  60%  { transform: rotateX(-20deg) rotateY(130deg) rotateZ(0deg); }
-  65%  { transform: rotateX(-20deg) rotateY(120deg) rotateZ(0deg); }
-  80%  { transform: rotateX(-20deg) rotateY(375deg) rotateZ(0deg); }
-  85%  { transform: rotateX(-20deg) rotateY(357deg) rotateZ(0deg); }
-  87%  { transform: rotateX(-20deg) rotateY(360deg) rotateZ(0deg); }
-  100% { transform: rotateX(-20deg) rotateY(360deg) rotateZ(0deg); }
-}
-
-@keyframes mb-lid-screen {
-  0%   { transform: rotateX(0deg); background-position: left bottom; }
-  5%   { transform: rotateX(50deg); background-position: left bottom; }
-  20%  { transform: rotateX(-90deg); background-position: -150px top; }
-  25%  { transform: rotateX(15deg); background-position: left bottom; }
-  30%  { transform: rotateX(-5deg); background-position: right top; }
-  38%  { transform: rotateX(5deg); background-position: right top; }
-  48%  { transform: rotateX(0deg); background-position: right top; }
-  90%  { transform: rotateX(0deg); background-position: right top; }
-  100% { transform: rotateX(0deg); background-position: right center; }
-}
-
-@keyframes mb-lid-macbody {
-  0%   { transform: rotateX(-90deg); }
-  50%  { transform: rotateX(-90deg); }
-  100% { transform: rotateX(-90deg); }
-}
-
-@keyframes mb-lid-keyboard-area {
-  0%   { background-color: #5c1118; }
-  50%  { background-color: #3f0b10; }
-  100% { background-color: #5c1118; }
-}
-
-@keyframes mb-screen-shade {
-  0%   { background-position: -20px 0px; }
-  5%   { background-position: -40px 0px; }
-  20%  { background-position: 200px 0; }
-  50%  { background-position: -200px 0; }
-  80%  { background-position: 0px 0px; }
-  85%  { background-position: -30px 0; }
-  90%  { background-position: -20px 0; }
-  100% { background-position: -20px 0px; }
-}
-
-@keyframes mb-keys {
-  0%   { box-shadow: 0 -2px 0 #7f1d1d; }
-  5%   { box-shadow: 1px -1px 0 #7f1d1d; }
-  20%  { box-shadow: -1px 1px 0 #7f1d1d; }
-  25%  { box-shadow: -1px 1px 0 #7f1d1d; }
-  60%  { box-shadow: -1px 1px 0 #7f1d1d; }
-  80%  { box-shadow: 0 -2px 0 #7f1d1d; }
-  85%  { box-shadow: 0 -2px 0 #7f1d1d; }
-  87%  { box-shadow: 0 -2px 0 #7f1d1d; }
-  100% { box-shadow: 0 -2px 0 #7f1d1d; }
-}
-
-@keyframes mb-macbook-shadow {
-  0%   { transform: rotateX(80deg) rotateY(0deg) rotateZ(0deg); box-shadow: 0 0 36px 14px rgba(0, 0, 0, 0.45); }
-  5%   { transform: rotateX(80deg) rotateY(10deg) rotateZ(0deg); box-shadow: 0 0 36px 14px rgba(0, 0, 0, 0.45); }
-  20%  { transform: rotateX(30deg) rotateY(-20deg) rotateZ(-20deg); box-shadow: 0 0 28px 10px rgba(0, 0, 0, 0.35); }
-  25%  { transform: rotateX(80deg) rotateY(-20deg) rotateZ(50deg); box-shadow: 0 0 22px 8px rgba(0, 0, 0, 0.25); }
-  60%  { transform: rotateX(80deg) rotateY(0deg) rotateZ(-50deg) translateX(30px); box-shadow: 0 0 36px 14px rgba(0, 0, 0, 0.45); }
-  100% { transform: rotateX(80deg) rotateY(0deg) rotateZ(0deg); box-shadow: 0 0 36px 14px rgba(0, 0, 0, 0.45); }
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(239, 68, 68, 0.75);
 }

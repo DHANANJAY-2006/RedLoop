@@ -187,12 +187,28 @@ const SEVERITY_BAR: Record<ShieldFinding["severity"], string> = {
   info: "bg-zinc-600",
 };
 
-export function RedShield() {
+export function RedShield({
+  initialMode = "code",
+  initialTarget = "",
+}: {
+  initialMode?: ShieldMode;
+  initialTarget?: string;
+} = {}) {
   const codeFileInputRef = useRef<HTMLInputElement>(null);
   const manifestInputRef = useRef<HTMLInputElement>(null);
-  const [mode, setMode] = useState<ShieldMode>("code");
+  const [mode, setMode] = useState<ShieldMode>(initialMode);
   const [inputs, setInputs] =
-    useState<Record<ShieldMode, { input: string; filename: string }>>(EMPTY_INPUTS);
+    useState<Record<ShieldMode, { input: string; filename: string }>>(() => ({
+      ...EMPTY_INPUTS,
+      ...(initialTarget
+        ? {
+            [initialMode]: {
+              ...EMPTY_INPUTS[initialMode],
+              input: initialTarget,
+            },
+          }
+        : {}),
+    }));
   const [codeFiles, setCodeFiles] = useState<CodeFileItem[]>([]);
   const [githubToken, setGithubToken] = useState("");
   const [depth, setDepth] = useState<Depth>("deep");
