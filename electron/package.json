@@ -5,8 +5,8 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc",
-    "start": "npm run build && electron dist/main.js",
-    "dev": "tsc && electron dist/main.js",
+    "start": "npm run build && node launch.js",
+    "dev": "tsc && node launch.js",
     "dist:mac": "npm run build && electron-builder --mac",
     "dist:win": "npm run build && electron-builder --win"
   },
@@ -37,5 +37,8 @@
         "nsis"
       ]
     }
+  },
+  "allowScripts": {
+    "electron@35.7.5": true
   }
 }
