@@ -526,7 +526,7 @@ async def _synthesize_gemini_reasoning(
     if not api_key:
         return None
     prompt = (
-        f"You are Red-Gold, an application trust-boundary analyst. Target: {target}. "
+        f"You are RedLoop Traffic Analyzer, an application trust-boundary analyst. Target: {target}. "
         f"Events analyzed: {event_count}. Observed roles: {', '.join(roles)}. "
         f"Findings: {json.dumps(findings[:8])}. "
         "Provide a concise 3-sentence executive summary of the observed app behavior, trust boundaries, and highest-priority remediation."
@@ -927,7 +927,7 @@ async def analyze_gold_session(
 
     # ---------- Multi-Format Exports (Markdown, HTML, CSV) ----------
     md_lines = [
-        f"# Red-Gold Behavioral & Trust-Boundary Report — `{effective_target}`",
+        f"# Traffic Analyzer & Trust-Boundary Report — `{effective_target}`",
         "",
         f"- **Input Mode:** {'Live Public URL Crawl' if input_mode == 'url' else 'HTTP Trace / HAR / Access Log'}",
         f"- **Events Observed & Sanitized:** {len(sanitized_events)}",
@@ -957,11 +957,11 @@ async def analyze_gold_session(
         for f in findings
     )
     html_report = (
-        f"<!doctype html><html><head><meta charset='utf-8'><title>Red-Gold Report</title>"
+        f"<!doctype html><html><head><meta charset='utf-8'><title>Traffic Analyzer Report</title>"
         f"<style>body{{font-family:system-ui,sans-serif;background:#09090b;color:#e4e4e7;padding:32px}}"
         f"table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #27272a;padding:8px;text-align:left;font-size:13px}}"
         f"th{{background:#18181b;color:#f87171}}</style></head><body>"
-        f"<h1>Red-Gold Report — {html.escape(effective_target)}</h1>"
+        f"<h1>Traffic Analyzer Report — {html.escape(effective_target)}</h1>"
         f"<p>Events: {len(sanitized_events)} · Posture Score: {hygiene_score}/100</p>"
         f"<table><thead><tr><th>ID</th><th>Severity</th><th>Status</th><th>Resource</th><th>Title</th></tr></thead>"
         f"<tbody>{html_rows or '<tr><td colspan=5>No violations flagged.</td></tr>'}</tbody></table></body></html>"

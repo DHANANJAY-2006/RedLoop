@@ -19,7 +19,9 @@ export function Typewriter({
   const [done, setDone] = useState(false);
   const cancelledRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
-  onCompleteRef.current = onComplete;
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
 
   useEffect(() => {
     cancelledRef.current = false;

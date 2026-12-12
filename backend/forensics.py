@@ -894,7 +894,7 @@ async def generate_forensic_report(analysis: dict[str, Any]) -> dict[str, Any]:
         resp = await client.messages.create(
             model=model,
             max_tokens=1200,
-            system="You are Red-Eye's forensic report drafting assistant. Write an objective, neutral digital forensics investigation report in Markdown grounded strictly in the provided evidence JSON.",
+            system="You are Forensics Lab's report drafting assistant. Write an objective, neutral digital forensics investigation report in Markdown grounded strictly in the provided evidence JSON.",
             messages=[{"role": "user", "content": json.dumps(compact, indent=2)}],
         )
         text = "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text")
@@ -927,7 +927,7 @@ async def answer_forensic_question(question: str, analysis: dict[str, Any]) -> d
             resp = await client.messages.create(
                 model=model,
                 max_tokens=500,
-                system="You are Red-Eye's RAG Forensic Copilot. Answer concisely using ONLY the retrieved evidence logs, attack chains, and IOCs provided.",
+                system="You are Forensics Lab's RAG Copilot. Answer concisely using ONLY the retrieved evidence logs, attack chains, and IOCs provided.",
                 messages=[{"role": "user", "content": f"Question: {question}\n\nEvidence Context:\n{json.dumps(ctx, indent=2)}"}],
             )
             text = "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text")

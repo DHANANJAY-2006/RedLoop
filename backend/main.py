@@ -16,6 +16,7 @@ from sse_starlette.sse import EventSourceResponse
 from starlette.middleware.wsgi import WSGIMiddleware
 
 from browser_search import run_browser_search
+from copilot import ask_security_copilot
 from forensics import (
     analyze_evidence,
     answer_forensic_question,
@@ -268,6 +269,20 @@ async def search_get(q: str = "") -> JSONResponse:
 async def search_post(payload: SearchRequest) -> JSONResponse:
     try:
         result = await run_browser_search(payload.query)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result)
+
+
+class CopilotAskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=3000)
+    context: dict = Field(default_factory=dict)
+
+
+@app.post("/api/copilot/ask")
+async def copilot_ask(payload: CopilotAskRequest) -> JSONResponse:
+    try:
+        result = await ask_security_copilot(payload.question, payload.context)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(result)

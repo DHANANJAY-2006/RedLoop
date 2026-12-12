@@ -1,0 +1,470 @@
+import { app, BaseWindow, ipcMain, session, WebContentsView } from "electron";
+import path from "node:path";
+
+type PageAudit = {
+  tabId: string;
+  url: string;
+  grade: "A" | "B" | "C" | "D" | "F";
+  score: number;
+  isHttps: boolean;
+  missingHeaders: string[];
+  presentHeaders: string[];
+  issues: string[];
+  server?: string;
+  checkedAt: number;
+};
+
+type SiteTabRecord = {
+  tabId: string;
+  view: WebContentsView;
+  partition: string;
+  isolated: boolean;
+  url: string;
+  title: string;
+  isLoading: boolean;
+};
+
+const DEFAULT_HEADER_HEIGHT = 86;
+const UI_URL = process.env.REDLOOP_UI_URL || "http://localhost:3000";
+
+let mainWindow: BaseWindow | null = null;
+let shellView: WebContentsView | null = null;
+let activeTabId: string | null = null;
+let activeIsWebTab = false;
+let overlayOpen = false;
+let headerHeight = DEFAULT_HEADER_HEIGHT;
+let captureEnabled = false;
+let trafficSeq = 1;
+
+const siteTabs = new Map<string, SiteTabRecord>();
+const hookedPartitions = new Set<string>();
+
+function sanitizeHeadersForCapture(headers: Record<string, string | string[]>): string {
+  const safeKeys = [
+    "content-type",
+    "strict-transport-security",
+    "content-security-policy",
+    "x-frame-options",
+    "access-control-allow-origin",
+    "server",
+  ];
+  const notes: string[] = [];
+  for (const [k, v] of Object.entries(headers)) {
+    const kl = k.toLowerCase();
+    if (kl === "set-cookie" || kl === "cookie" || kl === "authorization") {
+      notes.push(`${k}=[REDACTED]`);
+    } else if (safeKeys.includes(kl)) {
+      const val = Array.isArray(v) ? v[0] : v;
+      notes.push(`${k}=${String(val).slice(0, 80)}`);
+    }
+  }
+  return notes.join("; ");
+}
+
+function auditMainFrameHeaders(
+  tabId: string,
+  pageUrl: string,
+  headers: Record<string, string[]>,
+): PageAudit {
+  const lower: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    lower[k.toLowerCase()] = v;
+  }
+
+  const isHttps = pageUrl.startsWith("https://");
+  const expected: [string, string, number][] = [
+    ["strict-transport-security", "HSTS", 20],
+    ["content-security-policy", "CSP", 25],
+    ["x-frame-options", "X-Frame-Options", 15],
+    ["x-content-type-options", "X-Content-Type-Options", 10],
+    ["referrer-policy", "Referrer-Policy", 10],
+  ];
+
+  let score = isHttps ? 20 : 0;
+  const missingHeaders: string[] = [];
+  const presentHeaders: string[] = [];
+  const issues: string[] = [];
+
+  if (!isHttps) {
+    issues.push("Connection is unencrypted HTTP (no TLS).");
+  }
+
+  for (const [hdr, label, pts] of expected) {
+    if (lower[hdr] && lower[hdr].length > 0) {
+      score += pts;
+      presentHeaders.push(label);
+    } else {
+      missingHeaders.push(label);
+    }
+  }
+
+  const acao = (lower["access-control-allow-origin"] || [])[0];
+  if (acao === "*") {
+    issues.push("Wildcard CORS header (Access-Control-Allow-Origin: *).");
+  }
+
+  const setCookies = lower["set-cookie"] || [];
+  for (const rawCookie of setCookies) {
+    const cl = rawCookie.toLowerCase();
+    if (!cl.includes("httponly") || (isHttps && !cl.includes("secure"))) {
+      issues.push("Session cookie set without both HttpOnly and Secure flags.");
+      score = Math.max(0, score - 10);
+      break;
+    }
+  }
+
+  const server = (lower["server"] || lower["x-powered-by"] || [])[0];
+  if (server) {
+    issues.push(`Server version header exposed (${server}).`);
+  }
+
+  const grade: PageAudit["grade"] =
+    score >= 85 ? "A" : score >= 70 ? "B" : score >= 50 ? "C" : score >= 30 ? "D" : "F";
+
+  return {
+    tabId,
+    url: pageUrl,
+    grade,
+    score,
+    isHttps,
+    missingHeaders,
+    presentHeaders,
+    issues,
+    server,
+    checkedAt: Date.now(),
+  };
+}
+
+function attachSessionHooks(partition: string, tabIdForPartition?: string) {
+  if (hookedPartitions.has(partition)) return;
+  hookedPartitions.add(partition);
+
+  const ses = session.fromPartition(partition);
+
+  ses.webRequest.onCompleted((details) => {
+    if (!details.url.startsWith("http://") && !details.url.startsWith("https://")) {
+      return;
+    }
+    // Skip requests aimed at RedLoop's own local UI/backend
+    if (
+      details.url.startsWith("http://localhost:3000") ||
+      details.url.startsWith("http://localhost:8080") ||
+      details.url.startsWith("http://127.0.0.1:3000") ||
+      details.url.startsWith("http://127.0.0.1:8080")
+    ) {
+      return;
+    }
+
+    const resolvedTabId =
+      tabIdForPartition ||
+      findTabIdByWebContentsId(details.webContentsId) ||
+      activeTabId ||
+      "tab-1";
+
+    // Audit mainFrame response headers for the live omnibox security badge
+    if (details.resourceType === "mainFrame" && details.responseHeaders) {
+      const audit = auditMainFrameHeaders(
+        resolvedTabId,
+        details.url,
+        details.responseHeaders,
+      );
+      shellView?.webContents.send("redloop:page-audit", audit);
+    }
+
+    // Stream live HTTP requests into Traffic Analyzer when capture is enabled
+    if (captureEnabled && shellView && !shellView.webContents.isDestroyed()) {
+      let parsedPath = "/";
+      try {
+        const u = new URL(details.url);
+        parsedPath = `${u.pathname}${u.search}`;
+      } catch {
+        parsedPath = details.url;
+      }
+
+      shellView.webContents.send("redloop:traffic-event", {
+        id: `cap-${trafficSeq++}`,
+        tabId: resolvedTabId,
+        ts: new Date().toISOString(),
+        method: details.method || "GET",
+        url: details.url,
+        path: parsedPath,
+        status: details.statusCode,
+        resourceType: details.resourceType,
+        role: partition.includes("iso") ? "isolated_session" : "browser_user",
+        actor: partition.includes("iso") ? "sandbox-tab" : "desktop-browser",
+        note: details.responseHeaders
+          ? sanitizeHeadersForCapture(details.responseHeaders)
+          : "",
+      });
+    }
+  });
+}
+
+function findTabIdByWebContentsId(wcId?: number): string | null {
+  if (!wcId) return null;
+  for (const [tabId, rec] of siteTabs.entries()) {
+    if (!rec.view.webContents.isDestroyed() && rec.view.webContents.id === wcId) {
+      return tabId;
+    }
+  }
+  return null;
+}
+
+function layoutViews() {
+  if (!mainWindow || !shellView) return;
+  const [width, height] = mainWindow.getContentSize();
+  shellView.setBounds({ x: 0, y: 0, width, height });
+
+  for (const [tabId, rec] of siteTabs.entries()) {
+    const shouldShow =
+      tabId === activeTabId && activeIsWebTab && !overlayOpen;
+    if (shouldShow) {
+      rec.view.setBounds({
+        x: 0,
+        y: headerHeight,
+        width,
+        height: Math.max(0, height - headerHeight),
+      });
+      rec.view.setVisible(true);
+    } else {
+      rec.view.setVisible(false);
+    }
+  }
+}
+
+function emitTabState(rec: SiteTabRecord) {
+  if (!shellView || shellView.webContents.isDestroyed()) return;
+  const nav = rec.view.webContents.navigationHistory;
+  shellView.webContents.send("redloop:tab-state", {
+    tabId: rec.tabId,
+    url: rec.url,
+    title: rec.title,
+    canGoBack: nav.canGoBack(),
+    canGoForward: nav.canGoForward(),
+    isLoading: rec.isLoading,
+    isolated: rec.isolated,
+  });
+}
+
+function getOrCreateSiteTab(tabId: string, isolated: boolean): SiteTabRecord {
+  const existing = siteTabs.get(tabId);
+  if (existing && !existing.view.webContents.isDestroyed()) {
+    return existing;
+  }
+
+  const partition = isolated
+    ? `redloop-iso-${tabId}-${Date.now()}`
+    : "persist:redloop-default";
+  attachSessionHooks(partition, isolated ? tabId : undefined);
+
+  const view = new WebContentsView({
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const rec: SiteTabRecord = {
+    tabId,
+    view,
+    partition,
+    isolated,
+    url: "",
+    title: "Loading...",
+    isLoading: false,
+  };
+
+  view.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+      shellView?.webContents.send("redloop:open-new-tab", {
+        url,
+        isolated,
+      });
+    }
+    return { action: "deny" };
+  });
+
+  view.webContents.on("did-start-loading", () => {
+    rec.isLoading = true;
+    emitTabState(rec);
+  });
+
+  view.webContents.on("did-stop-loading", () => {
+    rec.isLoading = false;
+    rec.url = view.webContents.getURL() || rec.url;
+    rec.title = view.webContents.getTitle() || rec.title;
+    emitTabState(rec);
+  });
+
+  view.webContents.on("did-navigate", (_e, url) => {
+    rec.url = url;
+    emitTabState(rec);
+  });
+
+  view.webContents.on("did-navigate-in-page", (_e, url) => {
+    rec.url = url;
+    emitTabState(rec);
+  });
+
+  view.webContents.on("page-title-updated", (_e, title) => {
+    rec.title = title;
+    emitTabState(rec);
+  });
+
+  mainWindow?.contentView.addChildView(view);
+  view.setVisible(false);
+  siteTabs.set(tabId, rec);
+  return rec;
+}
+
+function createWindow() {
+  mainWindow = new BaseWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 960,
+    minHeight: 640,
+    title: "RedLoop — Cyber Security Browser",
+    backgroundColor: "#09090b",
+  });
+
+  shellView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.contentView.addChildView(shellView);
+  shellView.webContents.loadURL(UI_URL);
+
+  mainWindow.on("resize", layoutViews);
+  mainWindow.on("closed", () => {
+    for (const rec of siteTabs.values()) {
+      if (!rec.view.webContents.isDestroyed()) {
+        rec.view.webContents.close();
+      }
+    }
+    siteTabs.clear();
+    mainWindow = null;
+    shellView = null;
+  });
+
+  layoutViews();
+}
+
+ipcMain.handle(
+  "browser:navigate",
+  async (
+    _evt,
+    args: { tabId: string; url: string; isolated?: boolean },
+  ) => {
+    const targetUrl = (args.url || "").trim();
+    if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
+      return { ok: false, error: "Only http:// and https:// URLs are supported." };
+    }
+    const rec = getOrCreateSiteTab(args.tabId, Boolean(args.isolated));
+    rec.url = targetUrl;
+    activeTabId = args.tabId;
+    activeIsWebTab = true;
+    layoutViews();
+    await rec.view.webContents.loadURL(targetUrl);
+    return { ok: true };
+  },
+);
+
+ipcMain.handle(
+  "browser:set-active-view",
+  (
+    _evt,
+    args: {
+      tabId: string;
+      isWebTab: boolean;
+      overlayOpen: boolean;
+      headerHeight?: number;
+    },
+  ) => {
+    activeTabId = args.tabId;
+    activeIsWebTab = args.isWebTab;
+    overlayOpen = args.overlayOpen;
+    if (typeof args.headerHeight === "number" && args.headerHeight > 50) {
+      headerHeight = Math.round(args.headerHeight);
+    }
+    layoutViews();
+    return { ok: true };
+  },
+);
+
+ipcMain.handle("browser:close-tab", (_evt, args: { tabId: string }) => {
+  const rec = siteTabs.get(args.tabId);
+  if (rec) {
+    mainWindow?.contentView.removeChildView(rec.view);
+    if (!rec.view.webContents.isDestroyed()) {
+      rec.view.webContents.close();
+    }
+    siteTabs.delete(args.tabId);
+  }
+  layoutViews();
+  return { ok: true };
+});
+
+ipcMain.handle("browser:back", (_evt, args: { tabId: string }) => {
+  const rec = siteTabs.get(args.tabId);
+  if (rec && rec.view.webContents.navigationHistory.canGoBack()) {
+    rec.view.webContents.navigationHistory.goBack();
+  }
+  return { ok: true };
+});
+
+ipcMain.handle("browser:forward", (_evt, args: { tabId: string }) => {
+  const rec = siteTabs.get(args.tabId);
+  if (rec && rec.view.webContents.navigationHistory.canGoForward()) {
+    rec.view.webContents.navigationHistory.goForward();
+  }
+  return { ok: true };
+});
+
+ipcMain.handle("browser:reload", (_evt, args: { tabId: string }) => {
+  const rec = siteTabs.get(args.tabId);
+  if (rec) {
+    rec.view.webContents.reload();
+  }
+  return { ok: true };
+});
+
+ipcMain.handle("browser:devtools", (_evt, args: { tabId: string }) => {
+  const rec = siteTabs.get(args.tabId);
+  if (rec) {
+    if (rec.view.webContents.isDevToolsOpened()) {
+      rec.view.webContents.closeDevTools();
+    } else {
+      rec.view.webContents.openDevTools({ mode: "right" });
+    }
+  } else {
+    shellView?.webContents.openDevTools({ mode: "detach" });
+  }
+  return { ok: true };
+});
+
+ipcMain.handle("browser:set-capture", (_evt, args: { enabled: boolean }) => {
+  captureEnabled = Boolean(args.enabled);
+  return { ok: true, captureEnabled };
+});
+
+app.whenReady().then(() => {
+  attachSessionHooks("persist:redloop-default");
+  createWindow();
+
+  app.on("activate", () => {
+    if (!mainWindow) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});

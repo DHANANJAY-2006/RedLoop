@@ -1,19 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { CampaignState } from "@/lib/useCampaign";
 import { PanelShell } from "./PanelShell";
 
 export function VerifierPanel({ state }: { state: CampaignState }) {
   const active = state.status === "running" && state.phase === "verifier";
   const v = state.verifier;
-
-  // Bump a key whenever a fresh verifier_result arrives so the stat tiles
-  // re-mount and re-play their fade-rise animation.
-  const [animKey, setAnimKey] = useState(0);
-  useEffect(() => {
-    if (v) setAnimKey((n) => n + 1);
-  }, [v]);
+  const animKey = v ? `${v.tp}-${v.fp}-${v.score}` : "empty";
 
   return (
     <PanelShell

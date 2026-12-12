@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE } from "@/lib/useCampaign";
+import { getFindingsContext, updateFindingsContext, useFindingsContext } from "@/lib/findingsStore";
 
 type GoldLens =
   | "graph"
@@ -130,11 +131,18 @@ export function RedGold({
   const traceFileRef = useRef<HTMLInputElement>(null);
   const extFileRef = useRef<HTMLInputElement>(null);
 
-  const [inputMode, setInputMode] = useState<GoldInputMode>(initialMode);
-  const [targetName, setTargetName] = useState("");
+  const [initialTraceSnapshot] = useState(() => getFindingsContext().pendingTrafficTrace ?? "");
+  const [inputMode, setInputMode] = useState<GoldInputMode>(() =>
+    initialTraceSnapshot.trim() ? "trace" : initialMode,
+  );
+  const [targetName, setTargetName] = useState(() =>
+    initialTraceSnapshot.trim() ? "Live Browser Session" : "",
+  );
   const [targetUrl, setTargetUrl] = useState(initialMode === "url" ? initialTarget : "");
-  const [rawTrace, setRawTrace] = useState("");
-  const [traceFilename, setTraceFilename] = useState<string | null>(null);
+  const [rawTrace, setRawTrace] = useState(() => initialTraceSnapshot);
+  const [traceFilename, setTraceFilename] = useState<string | null>(() =>
+    initialTraceSnapshot.trim() ? "live-browser-capture.jsonl" : null,
+  );
   const [extImport, setExtImport] = useState("");
   const [extFilename, setExtFilename] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
@@ -146,6 +154,20 @@ export function RedGold({
   const [exportFormat, setExportFormat] = useState<"markdown" | "html" | "csv" | "json">("markdown");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { pendingTrafficTrace } = useFindingsContext();
+
+  useEffect(() => {
+    if (!pendingTrafficTrace || !pendingTrafficTrace.trim()) return;
+    const traceCopy = pendingTrafficTrace;
+    queueMicrotask(() => {
+      setInputMode("trace");
+      setRawTrace(traceCopy);
+      setTraceFilename("live-browser-capture.jsonl");
+      setTargetName((prev) => (prev.trim() ? prev : "Live Browser Session"));
+      setIntakeOpen(true);
+      updateFindingsContext({ pendingTrafficTrace: null });
+    });
+  }, [pendingTrafficTrace]);
 
   const canRun =
     inputMode === "url" ? Boolean(targetUrl.trim()) : Boolean(rawTrace.trim());
@@ -174,6 +196,24 @@ export function RedGold({
       setResult(data as GoldResponse);
       setIntakeOpen(false);
       setSelectedNodeId(null);
+      const parsed = data as GoldResponse;
+      updateFindingsContext({
+        traffic: {
+          target: parsed.target,
+          inputMode: parsed.inputMode,
+          scorecard: {
+            score: parsed.scorecard.score,
+            passedCount: parsed.scorecard.passedCount,
+            flaggedCount: parsed.scorecard.flaggedCount,
+          },
+          findings: parsed.findings.slice(0, 12).map((f) => ({
+            severity: f.severity,
+            title: f.title,
+            description: f.description,
+          })),
+          updatedAt: Date.now(),
+        },
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Network error");
     } finally {
@@ -268,10 +308,10 @@ export function RedGold({
         <div className="space-y-1.5 max-w-2xl">
           <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.2em] text-amber-300">
             <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
-            <span>Red-Gold · Behavioral &amp; Trust-Boundary Intelligence</span>
+            <span>Traffic Analyzer · Behavioral &amp; Trust-Boundary Modeling</span>
           </div>
           <h1 className="text-2xl md:text-3xl font-semibold text-white tracking-tight">
-            SYNTRIX workflows, GHOSTTRACE permissions &amp; live boundary modeling.
+            Workflow reconstruction, Role × Resource permissions &amp; live boundary modeling.
           </h1>
           <p className="text-xs md:text-sm text-zinc-400 leading-relaxed">
             Passively crawls real public web applications or ingests exported HAR 1.2 / Nginx access logs,
@@ -294,7 +334,7 @@ export function RedGold({
             disabled={loading || !canRun}
             className="px-5 py-2 rounded-full text-xs md:text-sm font-semibold bg-red-600 hover:bg-red-500 text-white shadow-[0_0_28px_-6px_rgba(239,68,68,0.85)] disabled:opacity-50"
           >
-            {loading ? "Modeling..." : "Run Red-Gold Model →"}
+            {loading ? "Modeling..." : "Run Traffic Analysis →"}
           </button>
         </div>
       </section>

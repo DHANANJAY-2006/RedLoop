@@ -42,10 +42,12 @@ type FilterTab = "all" | "tools" | "intel" | "web";
 export function SearchResultsView({
   query,
   onOpenTool,
+  onOpenUrl,
 }: {
   query: string;
   onSearch?: (q: string) => void;
   onOpenTool: (view: BrowserTargetView, opts?: { subMode?: string | null; target?: string }) => void;
+  onOpenUrl?: (url: string) => void;
 }) {
   const [data, setData] = useState<SearchApiResponse | null>(null);
   const [loading, setLoading] = useState(() => Boolean(query.trim()));
@@ -65,8 +67,11 @@ export function SearchResultsView({
         }
         const parsed = json as SearchApiResponse;
         if (parsed.redirectUrl) {
-          // Navigate directly in the same browser window just like Google / Chrome
-          window.location.assign(parsed.redirectUrl);
+          if (onOpenUrl) {
+            onOpenUrl(parsed.redirectUrl);
+          } else {
+            window.location.assign(parsed.redirectUrl);
+          }
           return;
         }
         setData(parsed);
@@ -80,10 +85,10 @@ export function SearchResultsView({
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [query]);
+      return () => {
+        cancelled = true;
+      };
+  }, [query, onOpenUrl]);
 
   const filteredResults = useMemo(() => {
     if (!data?.results) return [];
@@ -187,13 +192,23 @@ export function SearchResultsView({
                 </div>
 
                 {item.url ? (
-                  <a
-                    href={item.url}
-                    rel="noreferrer"
-                    className="text-left text-lg font-medium text-sky-400 hover:underline leading-snug block"
-                  >
-                    {item.title}
-                  </a>
+                  onOpenUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenUrl(item.url!)}
+                      className="text-left text-lg font-medium text-sky-400 hover:underline leading-snug block"
+                    >
+                      {item.title}
+                    </button>
+                  ) : (
+                    <a
+                      href={item.url}
+                      rel="noreferrer"
+                      className="text-left text-lg font-medium text-sky-400 hover:underline leading-snug block"
+                    >
+                      {item.title}
+                    </a>
+                  )
                 ) : item.actionView ? (
                   <button
                     type="button"
@@ -222,7 +237,7 @@ export function SearchResultsView({
                       }
                       className="text-[11px] font-mono text-zinc-500 hover:text-red-300 transition-colors"
                     >
-                      Scan URL in Red-Shield
+                      Scan URL in AppSec Scanner
                     </button>
                   )}
 
@@ -266,13 +281,23 @@ export function SearchResultsView({
             </div>
 
             {data.knowledgeCard.url && (
-              <a
-                href={data.knowledgeCard.url}
-                rel="noreferrer"
-                className="block w-full text-center mt-2 py-2 rounded-lg border border-zinc-700 hover:border-red-500/50 text-xs font-medium text-zinc-200 transition-colors"
-              >
-                Visit Website →
-              </a>
+              onOpenUrl ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenUrl(data.knowledgeCard!.url!)}
+                  className="block w-full text-center mt-2 py-2 rounded-lg border border-zinc-700 hover:border-red-500/50 text-xs font-medium text-zinc-200 transition-colors"
+                >
+                  Visit Website →
+                </button>
+              ) : (
+                <a
+                  href={data.knowledgeCard.url}
+                  rel="noreferrer"
+                  className="block w-full text-center mt-2 py-2 rounded-lg border border-zinc-700 hover:border-red-500/50 text-xs font-medium text-zinc-200 transition-colors"
+                >
+                  Visit Website →
+                </a>
+              )
             )}
 
             {data.knowledgeCard.actionView && data.knowledgeCard.actionLabel && (

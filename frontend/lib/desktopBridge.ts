@@ -1,0 +1,48 @@
+"use client";
+
+import type { ActivePageAudit, CapturedTrafficEvent } from "./findingsStore";
+
+export type DesktopTabStateEvent = {
+  tabId: string;
+  url: string;
+  title: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  isLoading: boolean;
+  isolated: boolean;
+};
+
+export type DesktopPageAuditEvent = ActivePageAudit & {
+  tabId: string;
+};
+
+export type DesktopTrafficEvent = CapturedTrafficEvent & {
+  tabId: string;
+};
+
+export type DesktopBridge = {
+  isDesktop: boolean;
+  navigateTab: (tabId: string, url: string, isolated?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  setActiveView: (payload: {
+    tabId: string;
+    isWebTab: boolean;
+    overlayOpen: boolean;
+    headerHeight?: number;
+  }) => Promise<{ ok: boolean }>;
+  closeTab: (tabId: string) => Promise<{ ok: boolean }>;
+  goBack: (tabId: string) => Promise<{ ok: boolean }>;
+  goForward: (tabId: string) => Promise<{ ok: boolean }>;
+  reload: (tabId: string) => Promise<{ ok: boolean }>;
+  toggleDevTools: (tabId: string) => Promise<{ ok: boolean }>;
+  setCaptureEnabled: (enabled: boolean) => Promise<{ ok: boolean; captureEnabled: boolean }>;
+  onTabState: (cb: (ev: DesktopTabStateEvent) => void) => () => void;
+  onPageAudit: (cb: (ev: DesktopPageAuditEvent) => void) => () => void;
+  onTrafficEvent: (cb: (ev: DesktopTrafficEvent) => void) => () => void;
+  onOpenNewTab: (cb: (ev: { url: string; isolated?: boolean }) => void) => () => void;
+};
+
+export function getDesktopBridge(): DesktopBridge | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as { redloopDesktop?: DesktopBridge };
+  return w.redloopDesktop?.isDesktop ? w.redloopDesktop : null;
+}

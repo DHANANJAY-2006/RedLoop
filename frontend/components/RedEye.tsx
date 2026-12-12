@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { API_BASE } from "@/lib/useCampaign";
+import { updateFindingsContext } from "@/lib/findingsStore";
 
 type ForensicLens =
   | "timeline"
@@ -179,6 +180,26 @@ export function RedEye() {
       setReportText("");
       setReportSource(null);
       setChatHistory([]);
+      updateFindingsContext({
+        forensics: {
+          filename: parsed.case?.filename ?? "evidence",
+          eventCount: parsed.events.length,
+          mitre: (parsed.mitre ?? []).slice(0, 10).map((m) => ({
+            id: m.techniqueId,
+            name: m.techniqueName,
+            tactic: m.tactic,
+          })),
+          iocs: (parsed.iocs ?? []).slice(0, 15).map((i) => ({
+            value: i.value,
+            kind: i.type,
+          })),
+          chains: (parsed.attackChains ?? []).slice(0, 5).map((c) => ({
+            title: c.title,
+            summary: c.description,
+          })),
+          updatedAt: Date.now(),
+        },
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Network error");
     } finally {
@@ -325,7 +346,7 @@ export function RedEye() {
           <div className="space-y-1.5 max-w-2xl">
             <div className="inline-flex items-center gap-2 rounded-full border border-red-500/40 bg-red-500/10 px-2.5 py-0.5 text-[10px] font-mono uppercase tracking-widest text-red-300">
               <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
-              Red-Eye · Digital Forensics &amp; Incident Reconstruction
+              Forensics Lab · Logs, PCAP &amp; Incident Reconstruction
             </div>
             <h1 className="text-xl md:text-2xl font-semibold text-zinc-100 tracking-tight">
               Artifact ingestion, SHA-256 chain of custody, MITRE correlation &amp; RAG analysis.
@@ -1046,7 +1067,7 @@ export function RedEye() {
                         }`}
                       >
                         <div className="font-mono text-[10px] uppercase text-zinc-500">
-                          {msg.role === "user" ? "Investigator" : "Red-Eye RAG Copilot"}
+                          {msg.role === "user" ? "Investigator" : "Forensics Copilot"}
                         </div>
                         <div className="whitespace-pre-wrap font-mono leading-relaxed">
                           {msg.text}

@@ -62,14 +62,10 @@ const INITIAL: CampaignState = {
   messages: [],
 };
 
-// On Vercel Services (including `vercel dev`), `/api/*` routes on the same
-// origin unless NEXT_PUBLIC_API_URL is set (e.g. for Fly.io split deploys).
-// Standalone local dev defaults to http://localhost:8080.
+// Connects to the FastAPI backend (Docker or local uvicorn on port 8080).
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ??
-  (process.env.NEXT_PUBLIC_DEPLOY_TARGET === "vercel"
-    ? ""
-    : "http://localhost:8080");
+  "http://localhost:8080";
 
 export function useCampaign() {
   const [state, setState] = useState<CampaignState>(INITIAL);

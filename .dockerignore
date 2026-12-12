@@ -16,8 +16,12 @@ __pycache__
 .github
 
 frontend
+electron
+searxng
 node_modules
 .next
+dist
+release
 
 .vscode
 .idea
@@ -25,7 +29,6 @@ node_modules
 
 *.log
 *.md
-!PLAN.md
 
 # runtime-generated files (target.py recreates them on boot)
 backend/safe_files

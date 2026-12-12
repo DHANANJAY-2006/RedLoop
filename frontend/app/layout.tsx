@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RedLoop SecBrowser — Cyber Security Intelligence Browser",
+  title: "RedLoop — Cyber Security Browser",
   description:
-    "Kali-Red cybersecurity browser with integrated purple-team simulation, SAST/OSV/HTTP/GitHub scanning, forensics lab, and trust-boundary modeling.",
+    "Cybersecurity-native browser with live HTTP traffic capture, real-time header auditing, AppSec scanning, forensics lab, detection simulation, and Security Copilot.",
 };
 
 export default function RootLayout({

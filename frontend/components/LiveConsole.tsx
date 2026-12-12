@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useCampaign } from "@/lib/useCampaign";
+import { updateFindingsContext } from "@/lib/findingsStore";
 import { BluePanel } from "./BluePanel";
 import { PhaseIndicator } from "./PhaseIndicator";
 import { RedPanel } from "./RedPanel";
@@ -23,6 +24,22 @@ export function LiveConsole({ onStart }: { onStart?: () => void }) {
   const [technique, setTechnique] = useState<string | null>(null);
   const [hasStarted, setHasStarted] = useState(false);
   const running = state.status === "running";
+
+  useEffect(() => {
+    if (state.status === "done" && state.verifier && technique) {
+      updateFindingsContext({
+        detection: {
+          technique,
+          verifier: {
+            score: state.verifier.score,
+            tp_rate: state.verifier.tp_rate,
+            fp_rate: state.verifier.fp_rate,
+          },
+          updatedAt: Date.now(),
+        },
+      });
+    }
+  }, [state.status, state.verifier, technique]);
 
   const handleStart = () => {
     if (!technique) return;

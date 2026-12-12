@@ -1,53 +1,88 @@
 # RedLoop
 
-**Kali-Red Cyber Security Browser & Multi-Workspace Defense Suite.**
+**Cybersecurity-Native Desktop Browser & Defense Suite.**
 
-RedLoop combines a Chrome-minimal **Kali-Red Security Browser** (`SecBrowser`) with four active cybersecurity engines and one upcoming AI copilot — all deployed cleanly as a Vercel multi-service application (**Next.js 16** frontend + **FastAPI** backend).
-
----
-
-## Key Capabilities & Browser Architecture
-
-### 1. Chrome-Minimal Kali-Red Browser (`SecBrowserShell`)
-- **Multi-Tab Interface:** Open, switch, reload, and close independent tabs (`Start Page`, `Red-Arena`, `Red-Shield`, `Red-Eye`, `Red-Gold`, `Red-GPT`, and `Search`) while preserving live state per tab.
-- **Centered Omnibox + Smart Search (`/api/search`):**
-  - **Direct URLs & Bare Domains** (`amazon.com`, `python.org`, `https://example.com`): SSRF-validated (`validate_public_url`), then redirects directly in the same tab.
-  - **Public IPv4 (`1.1.1.1`)**: Queries live **Shodan InternetDB** for open ports, hostnames, and known CVEs.
-  - **CVE / GHSA / OSV IDs (`GHSA-29mw-wpgm-hmr9`)**: Queries live **OSV.dev** vulnerability advisories.
-  - **MD5 / SHA-256 Hashes**: Queries **Abuse.ch MalwareBazaar** verdicts.
-  - **GitHub Repos (`owner/repo`)**: Fetches repository metadata and launches directly into **Red-Shield GitHub Audit**.
-  - **General & Tech Search**: Combines **DuckDuckGo Instant Answer API**, **Wikipedia**, **Wikidata Official Website (`P856`)** links, **GitHub Search**, and RedLoop tools in a Google-style SERP.
-- **Left On-Demand `Tools` Drawer:** Kali-inspired categorized launcher listing all 9 workspace/sub-tool entry points across 5 modules.
-- **Atmosphere (`ShaderBackground`):** Smooth WebGL2 fragment shader rendering lateral/rising obsidian-scarlet mist.
+RedLoop combines a real **Chromium-powered Electron desktop browser** (`BaseWindow` + `WebContentsView`) with five deeply engineered, lazy-loaded cybersecurity workspaces — backed by **Python FastAPI** and **SearXNG** running in **Docker Desktop**.
 
 ---
 
-## Workspaces (`5` Modules · `9` Registered Drawer Tools)
+## Architecture
 
-### 01 · Red-Arena (`Autonomous Purple-Team Simulation`)
-- **Red AI (`claude-sonnet-4-6`)** probes an intentionally vulnerable in-process Flask target (`/t/*` — SQL Injection, Path Traversal, Credential Brute Force).
-- **Blue AI (`claude-sonnet-4-6`)** reads access logs and authors a **Sigma YAML** detection rule.
-- **Inline Verifier** evaluates True Positives & False Positives against **200 benign access logs** (`backend/corpus/benign.jsonl`), followed by a plain-English **Explainer** recap (`claude-haiku-4-5`). Includes per-IP rate limiting, token budgets, and recorded `.jsonl` fallback replays.
+- **Desktop Browser Engine (`electron/`, TypeScript):** Uses Electron `BaseWindow` + `WebContentsView` to render live websites natively inside RedLoop tabs while keeping the UI chrome and security HUD responsive.
+- **Browser UI & Chrome (`frontend/`, TypeScript + Next.js 16 + React 19):** Chrome-minimal tab bar, omnibox, Tools drawer, and lazy-loaded security workspaces (`next/dynamic`).
+- **Security & Search Engine (`backend/`, Python 3.12 + FastAPI):** Powers scanning, forensics, traffic boundary modeling, search, and Security Copilot.
+- **Docker Stack (`docker-compose.yml`):** Runs `backend` (`:8080`), `searxng` (`:8888`, unlimited private search with zero API limits), and `frontend` (`:3000`).
 
-### 02 · Red-Shield (`Pre-Release AppSec & Evidence Engine`)
-1. **Code Audit (SAST):** Single-snippet or multi-file drag-and-drop scanner with **17 static security patterns** (AWS/GitHub/AI/Slack secrets, PEM keys, SQLi, eval/exec, shell commands, deserialization, SSRF, path traversal, JWT verify bypass, weak hashes, prototype pollution, DOM XSS) mapped to CWE IDs.
-2. **Dependencies (OSV.dev):** Parses `package.json`, `package-lock.json`, `requirements.txt`, `go.mod`, and `Cargo.toml`, queries OSV batch & advisory detail APIs, triages noise (`Show / Review / Hide`), and suggests fixed versions.
-3. **Live Probe (HTTP/TLS):** SSRF-guarded probe checking TLS certificate validity/expiry, HSTS/CSP/X-Frame-Options/nosniff headers, `Set-Cookie` (`HttpOnly`, `Secure`, `SameSite`), CORS credential reflection, and exposed paths (`/.env`, `/.git/config`, `/openapi.json`, `/swagger.json`).
-4. **GitHub Audit:** Checks public/private repo posture (via optional user PAT), `.github/workflows` CI risks (`pull_request_target`, `@main`, `curl | sh`), and root/monorepo manifests.
-- **Exports & Gates:** Release Policy Gate (`PASS` / `FAIL`, 0–100 risk score), baseline diffing (`new-only`), and downloads for **SARIF 2.1.0**, **CycloneDX 1.5 SBOM**, **OpenVEX**, and **Markdown Fix Brief**.
+---
 
-### 03 · Red-Eye (`Digital Forensics & Incident Lab`)
-- **Multi-File Artifact Ingestion:** Supports `.log`, `.txt`, `.json`, `.jsonl`, `.csv`, Windows `.reg`, `.xml`/EVTX, and pure-Python binary `.pcap` & `.pcapng` packet parsing.
-- **7 Investigation Lenses:** Chronological **Timeline**, **Multi-Stage Attack Chains**, **21 MITRE ATT&CK Rules**, statistical **Anomaly Radar**, live **Threat IOCs** (**Shodan InternetDB**, **MalwareBazaar**, optional **AbuseIPDB**), editable **Forensic Report**, and evidence-cited **Case Copilot** (RAG).
-- **Chain of Custody:** Automatic **SHA-256** and **MD5** cryptographic hashing upon upload.
+## Browser-Native Cybersecurity Features
 
-### 04 · Red-Gold (`Behavioral Model & Trust-Boundary Intelligence`)
-- **Two Real Intake Modes:** SSRF-guarded **Live Public URL Crawl** (links, forms, script API paths, `robots.txt`, `sitemap.xml`, OpenAPI/Swagger) OR **HAR 1.2 / Nginx & Apache Access Log** upload.
-- **Observer Sanitizer:** Masks passwords, cookies, Bearer tokens, JWTs, API keys, and emails (`[REDACTED]`) prior to modeling.
-- **Analysis Engines:** **SYNTRIX** stateful actor workflows & business rules, **GHOSTTRACE** Role × Normalized Resource `{id}` permission matrix, **Unified Intelligence Graph**, **Burp XML/JSON + OWASP ZAP + Semgrep SARIF + Trivy JSON** import, **5-Point Trust-Boundary Scorecard**, optional Gemini 2.5 Flash synthesis, and **Markdown / HTML / CSV / JSON** exports.
+1. **Real Chromium Multi-Tab Engine (`BaseWindow` + `WebContentsView`):** Opens real `http://` and `https://` websites right inside RedLoop tabs alongside security workspaces, with native Back/Forward/Reload and Chromium DevTools (`</>`).
+2. **Live Traffic Capture (`session.webRequest`) → Traffic Analyzer:** Toggle **Capture** (`REC`) in the toolbar while browsing to record live HTTP requests/headers (sensitive tokens/cookies redacted) and pipe them straight into **Traffic Analyzer** with one click — no manual `.har` export needed.
+3. **Live Page Header Security Grade (`A`–`F`):** Automatically inspects main-frame response headers (`HSTS`, `CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Set-Cookie` flags, CORS, `Server` leakage) and lets you send the active URL straight to **AppSec Scanner**, **Traffic Analyzer**, or **Security Copilot**.
+4. **Isolated Ephemeral Sandbox Tabs (`+ ISO`):** Opens an in-memory Chromium session partition with zero shared cookies, localStorage, or disk cache for testing targets safely.
+5. **Smart Security Omnibox (`/api/search`):**
+   - Direct URLs / bare domains (`owasp.org`, `https://example.com`) open directly in the browser tab.
+   - Public IPv4 (`1.1.1.1`) → **Shodan InternetDB**
+   - CVE / GHSA / OSV IDs → **OSV.dev**
+   - MD5 / SHA-256 hashes → **Abuse.ch MalwareBazaar**
+   - GitHub repos (`owner/repo`) → **GitHub API** + 1-click **AppSec Scanner** audit
+   - Web Search → Local **SearXNG** (Docker), optional **Tavily** / **Keenable**, plus **DuckDuckGo**, **Wikipedia**, and **Wikidata**.
 
-### 05 · Red-GPT (`Security Copilot`)
-- Currently marked **Under Construction** (`coming_soon`) with quick links to active modules.
+---
+
+## Focused Workspaces (`5` Modules)
+
+### 01 · Detection Lab
+Autonomous purple-team simulation: an attacker agent probes a sandboxed Flask target (`/t/*` — SQL Injection, Path Traversal, Brute Force) while a defender agent writes **Sigma YAML** detection rules scored against 200 benign access logs (`backend/corpus/benign.jsonl`).
+
+### 02 · AppSec Scanner
+- **Code Audit (SAST):** Multi-file static scanner with 17 patterns mapped to CWE IDs.
+- **Dependencies (OSV.dev):** Scans `package.json`, `package-lock.json`, `requirements.txt`, `go.mod`, and `Cargo.toml`.
+- **Live Probe (HTTP/TLS):** SSRF-guarded TLS, header, cookie, CORS, and exposed-path audit.
+- **GitHub Audit:** Checks repo posture and `.github/workflows` CI risks.
+- **Exports:** SARIF 2.1.0, CycloneDX 1.5 SBOM, OpenVEX, and Markdown Fix Brief.
+
+### 03 · Forensics Lab
+Parses `.log`, `.txt`, `.json`, `.jsonl`, `.csv`, `.reg`, `.xml`/EVTX, `.pcap`, and `.pcapng` with SHA-256/MD5 chain-of-custody hashing, 21 MITRE ATT&CK rules, anomaly scoring, live Shodan/MalwareBazaar IOCs, and evidence-cited Q&A.
+
+### 04 · Traffic Analyzer
+Accepts live captured browser traffic, SSRF-guarded URL crawls, or HAR/Nginx/JSON logs. Sanitizes secrets/tokens/emails, reconstructs stateful workflows (`SYNTRIX`), builds a Role × Resource permission matrix (`GHOSTTRACE`), and scores 5 trust-boundary hygiene checks.
+
+### 05 · Security Copilot
+Cross-module assistant (`/api/copilot/ask`) that reads findings from **AppSec Scanner**, **Forensics Lab**, **Traffic Analyzer**, **Detection Lab**, and the **Live Browser Header Audit** to prioritize fixes and explain risks in plain English (works offline out of the box, or enhanced with `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`).
+
+---
+
+## Setup & Running with Docker Desktop + Electron
+
+### 1. Start the Backend & Search Engine with Docker Desktop
+1. Open **Docker Desktop** and wait until the Engine shows **Running**.
+2. Optional: copy `.env.example` to `.env` if you want to add `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `TAVILY_API_KEY`, `KEENABLE_API_KEY`, or `ABUSEIPDB_API_KEY`.
+3. Start the Docker stack:
+   ```bash
+   docker compose up -d --build
+   ```
+   - Backend API: `http://localhost:8080`
+   - SearXNG Search: `http://localhost:8888`
+   - Web UI (optional in browser): `http://localhost:3000`
+
+### 2. Launch the Real Electron Desktop Browser
+For fast everyday UI + browser development (if you want live hot-reload instead of the Docker `frontend` container, stop the `frontend` container with `docker compose stop frontend` and run `npm run dev` inside `frontend/`):
+```bash
+# Terminal 1 (if not using Docker frontend container)
+cd frontend && npm install && npm run dev
+
+# Terminal 2 — Launch RedLoop Desktop Browser
+cd electron && npm install && npm start
+```
+
+### 3. Build Desktop Installers (`.dmg` / `.exe`)
+```bash
+cd electron
+npm run dist:mac   # macOS .dmg installer in release/
+npm run dist:win   # Windows .exe installer in release/
+```
 
 ---
 
@@ -55,79 +90,43 @@ RedLoop combines a Chrome-minimal **Kali-Red Security Browser** (`SecBrowser`) w
 
 ```text
 RedLoop/
-├── vercel.json             # Vercel Services config (Next.js frontend + FastAPI backend)
-├── Dockerfile              # Container image for standalone backend deployment
-├── fly.toml                # Fly.io backend configuration
-├── .env.example            # Optional API keys and runtime configuration
+├── docker-compose.yml       # SearXNG + FastAPI backend + Next.js frontend
+├── Dockerfile               # Python 3.12 FastAPI backend image
+├── searxng/settings.yml     # Local SearXNG configuration (JSON search enabled)
+├── .env.example             # Optional API keys & server settings
+├── electron/
+│   ├── package.json         # Electron & electron-builder config
+│   └── src/
+│       ├── main.ts          # BaseWindow + WebContentsView + session.webRequest capture & header audit
+│       └── preload.ts       # Secure IPC bridge (contextIsolation + sandbox)
 ├── backend/
-│   ├── main.py             # FastAPI app, /api/search, /api/shield/scan, /api/eye/*, /api/gold/*, /api/run
-│   ├── browser_search.py   # Smart URL redirect, DuckDuckGo, Wikipedia/Wikidata P856, OSV, Shodan, GitHub search
-│   ├── shield.py           # Multi-file SAST, OSV.dev SCA, TLS/HTTP Live Probe, GitHub Audit, SARIF/SBOM/OpenVEX
-│   ├── forensics.py        # Multi-format + .pcap/.pcapng parser, 21 MITRE rules, Shodan/MalwareBazaar, RAG
-│   ├── gold.py             # Passive URL crawler, HAR/Nginx sanitizer, SYNTRIX, GHOSTTRACE, Graph & Scorecard
-│   ├── orchestrator.py     # Red-Arena campaign pipeline, rate limiter, budget & replay fallback
-│   ├── target.py           # Sandboxed vulnerable Flask target (/t/*) for Red-Arena only
-│   ├── verifier.py         # Inline Sigma YAML evaluator and TP/FP scorer
-│   ├── safety.py           # Per-IP rate limiting, daily token budget, replay loader
-│   ├── agents/             # Red, Blue, and Explainer agent loops
-│   ├── techniques/         # SQLi, Path Traversal, and Brute Force technique prompts
-│   ├── corpus/             # 200-entry benign traffic corpus
-│   └── replays/            # Recorded fallback campaigns (sqli, path_traversal, brute_force)
+│   ├── main.py              # FastAPI app & API routes
+│   ├── copilot.py           # Cross-module Security Copilot (/api/copilot/ask)
+│   ├── browser_search.py    # SearXNG, Tavily, Keenable, DDG, Wikipedia, Shodan, OSV, MalwareBazaar
+│   ├── shield.py            # AppSec Scanner engine
+│   ├── forensics.py         # Forensics Lab engine
+│   ├── gold.py              # Traffic Analyzer engine
+│   ├── orchestrator.py      # Detection Lab pipeline
+│   └── ...
 └── frontend/
-    ├── app/                # Next.js 16 App Router (page.tsx, layout.tsx, globals.css)
-    ├── components/
-    │   ├── SecBrowserShell.tsx   # Chrome-minimal Kali-Red browser shell, tabs, omnibox & Tools drawer
-    │   ├── HomeShowcase.tsx      # Minimal Chrome New Tab start page
-    │   ├── SearchResultsView.tsx # Google-style SERP + direct URL navigation
-    │   ├── ShaderBackground.tsx  # WebGL2 obsidian-scarlet fog & ambient light shader
-    │   ├── LiveConsole.tsx       # Red-Arena 4-panel console & Wizard recap
-    │   ├── RedShield.tsx         # Red-Shield 4-mode UI & export viewer
-    │   ├── RedEye.tsx            # Red-Eye 7-lens forensics workbench
-    │   ├── RedGold.tsx           # Red-Gold Unified Graph, SYNTRIX, GHOSTTRACE & exports
-    │   └── RedGptPanel.tsx       # Red-GPT under-construction view
-    └── lib/useCampaign.ts        # SSE stream client hook and state reducer
+    ├── Dockerfile           # Next.js container image
+    ├── lib/
+    │   ├── desktopBridge.ts # Typed Electron IPC bridge
+    │   ├── findingsStore.ts # Cross-module findings & live traffic store
+    │   └── useCampaign.ts   # Detection Lab SSE client
+    └── components/
+        ├── SecBrowserShell.tsx  # Lazy-loaded browser shell, tabs, omnibox & security HUD
+        ├── HomeShowcase.tsx     # New Tab start page
+        ├── SearchResultsView.tsx
+        ├── LiveConsole.tsx      # 01 Detection Lab
+        ├── RedShield.tsx        # 02 AppSec Scanner
+        ├── RedEye.tsx           # 03 Forensics Lab
+        ├── RedGold.tsx          # 04 Traffic Analyzer
+        └── SecurityCopilot.tsx  # 05 Security Copilot
 ```
-
----
-
-## Local Development
-
-### Prerequisites
-- **Python 3.12+**
-- **Node.js 20+**
-- Optional keys in `.env` (95% of features including **Red-Shield**, **Red-Eye**, **Red-Gold**, and **Browser Search** work with zero API keys; `ANTHROPIC_API_KEY` enables live **Red-Arena** Claude agents instead of replay mode).
-
-### 1. Configure Environment
-```bash
-cp .env.example .env
-```
-
-### 2. Start the Backend
-```bash
-python3.12 -m venv .venv
-.venv/bin/pip install -r backend/requirements.txt
-.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8080
-```
-
-### 3. Start the Frontend
-```bash
-cd frontend
-npm install
-npm run dev
-```
-Open `http://localhost:3000`.
-
----
-
-## Deployment (Vercel Services)
-
-Configured via [vercel.json](vercel.json):
-- `frontend` (`frontend/`, Next.js) serves `/(.*)`
-- `backend` (`backend/`, FastAPI) serves `/api/(.*)`
-- Both `Red-Shield` and `Red-Gold` enforce SSRF protection on all outbound requests (`validate_public_url`).
 
 ---
 
 ## Author & Disclaimer
 
-Created by [@DHANANJAY-2006](https://github.com/DHANANJAY-2006). Red-Arena targets and corpora are strictly synthetic/sandboxed; live scanning and URL inspection tools are designed solely for authorized defensive security testing and educational use.
+Created by [@DHANANJAY-2006](https://github.com/DHANANJAY-2006). Detection Lab targets and corpora are synthetic/sandboxed; live scanning, traffic capture, and URL inspection tools are built strictly for authorized defensive security testing and educational use.

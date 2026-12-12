@@ -1,31 +1,72 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { getDesktopBridge } from "@/lib/desktopBridge";
+import {
+  ActivePageAudit,
+  CapturedTrafficEvent,
+  updateFindingsContext,
+} from "@/lib/findingsStore";
 import { API_BASE } from "@/lib/useCampaign";
 import { AppView, HomeShowcase, SHOWCASE_MODULES } from "./HomeShowcase";
-import { LiveConsole } from "./LiveConsole";
-import { RedEye } from "./RedEye";
-import { RedGold } from "./RedGold";
-import { RedGptPanel } from "./RedGptPanel";
-import { RedShield } from "./RedShield";
-import { SearchResultsView } from "./SearchResultsView";
+
+const ToolLoadingFallback = () => (
+  <div className="max-w-4xl mx-auto py-12 space-y-3">
+    <div className="text-xs font-mono text-zinc-400 animate-pulse">
+      Loading workspace engine...
+    </div>
+    <div className="h-28 rounded-xl bg-zinc-900/60 animate-pulse" />
+  </div>
+);
+
+const LiveConsole = dynamic(
+  () => import("./LiveConsole").then((m) => m.LiveConsole),
+  { ssr: false, loading: ToolLoadingFallback },
+);
+const RedShield = dynamic(
+  () => import("./RedShield").then((m) => m.RedShield),
+  { ssr: false, loading: ToolLoadingFallback },
+);
+const RedEye = dynamic(
+  () => import("./RedEye").then((m) => m.RedEye),
+  { ssr: false, loading: ToolLoadingFallback },
+);
+const RedGold = dynamic(
+  () => import("./RedGold").then((m) => m.RedGold),
+  { ssr: false, loading: ToolLoadingFallback },
+);
+const SecurityCopilot = dynamic(
+  () => import("./SecurityCopilot").then((m) => m.SecurityCopilot),
+  { ssr: false, loading: ToolLoadingFallback },
+);
+const SearchResultsView = dynamic(
+  () => import("./SearchResultsView").then((m) => m.SearchResultsView),
+  { ssr: false, loading: ToolLoadingFallback },
+);
 
 type TabEntry = {
   id: string;
-  view: AppView | "search";
+  view: AppView | "search" | "web";
   title: string;
   subMode?: string | null;
   target?: string;
   query?: string;
+  url?: string;
+  isolated?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  isLoading?: boolean;
   reloadKey: number;
 };
 
 type NavSnapshot = {
-  view: AppView | "search";
+  view: AppView | "search" | "web";
   title: string;
   subMode?: string | null;
   target?: string;
   query?: string;
+  url?: string;
 };
 
 type ToolMenuGroup = {
@@ -36,48 +77,56 @@ type ToolMenuGroup = {
     badge: string;
     view: AppView;
     subMode?: string | null;
-    live?: boolean;
   }[];
 };
 
-const KALI_TOOL_GROUPS: ToolMenuGroup[] = [
+const TOOL_GROUPS: ToolMenuGroup[] = [
   {
-    heading: "01 · Offensive & Purple Sim",
+    heading: "01 · Detection & Purple Lab",
     items: [
-      { id: "arena", label: "Red-Arena", badge: "SIM", view: "arena", live: true },
+      { id: "arena", label: "Detection Lab", badge: "SIM", view: "arena" },
     ],
   },
   {
-    heading: "02 · Vulnerability Analysis",
+    heading: "02 · AppSec Scanner",
     items: [
-      { id: "shield-code", label: "Code Audit", badge: "SAST", view: "shield", subMode: "code", live: true },
-      { id: "shield-deps", label: "Dependencies", badge: "OSV", view: "shield", subMode: "dependencies", live: true },
-      { id: "shield-url", label: "Live Probe", badge: "HTTP", view: "shield", subMode: "url", live: true },
-      { id: "shield-gh", label: "GitHub Audit", badge: "CI", view: "shield", subMode: "github", live: true },
+      { id: "shield-code", label: "Code Audit", badge: "SAST", view: "shield", subMode: "code" },
+      { id: "shield-deps", label: "Dependencies", badge: "OSV", view: "shield", subMode: "dependencies" },
+      { id: "shield-url", label: "Live Probe", badge: "HTTP", view: "shield", subMode: "url" },
+      { id: "shield-gh", label: "GitHub Audit", badge: "CI", view: "shield", subMode: "github" },
     ],
   },
   {
     heading: "03 · Digital Forensics",
     items: [
-      { id: "eye", label: "Red-Eye", badge: "DFIR", view: "eye", live: true },
+      { id: "eye", label: "Forensics Lab", badge: "DFIR", view: "eye" },
     ],
   },
   {
-    heading: "04 · Web Boundary Mapping",
+    heading: "04 · Traffic & Boundary Intel",
     items: [
-      { id: "gold-url", label: "Live URL Crawl", badge: "GOLD", view: "gold", subMode: "url", live: true },
-      { id: "gold-trace", label: "HAR / Log Model", badge: "TRACE", view: "gold", subMode: "trace", live: true },
+      { id: "gold-url", label: "Live URL Crawl", badge: "CRAWL", view: "gold", subMode: "url" },
+      { id: "gold-trace", label: "Traffic & Log Model", badge: "TRACE", view: "gold", subMode: "trace" },
     ],
   },
   {
     heading: "05 · AI Assistant",
     items: [
-      { id: "gpt", label: "Red-GPT", badge: "SOON", view: "gpt", live: false },
+      { id: "gpt", label: "Security Copilot", badge: "LIVE", view: "gpt" },
     ],
   },
 ];
 
+const GRADE_STYLE: Record<ActivePageAudit["grade"], string> = {
+  A: "border-emerald-500/50 bg-emerald-500/15 text-emerald-300",
+  B: "border-sky-500/50 bg-sky-500/15 text-sky-300",
+  C: "border-amber-500/50 bg-amber-500/15 text-amber-300",
+  D: "border-orange-500/50 bg-orange-500/15 text-orange-300",
+  F: "border-rose-500/50 bg-rose-500/15 text-rose-300",
+};
+
 function formatTabUri(tab: TabEntry): string {
+  if (tab.view === "web") return tab.url ?? "";
   if (tab.view === "search") {
     const q = tab.query ?? "";
     if (/^https?:\/\//i.test(q)) return q;
@@ -87,7 +136,19 @@ function formatTabUri(tab: TabEntry): string {
   return tab.subMode ? `redloop://${tab.view}/${tab.subMode}` : `redloop://${tab.view}`;
 }
 
-function formatTitle(view: AppView | "search", subMode?: string | null, query?: string): string {
+function formatTitle(
+  view: AppView | "search" | "web",
+  subMode?: string | null,
+  query?: string,
+  url?: string,
+): string {
+  if (view === "web" && url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./, "") || "Web Tab";
+    } catch {
+      return url.slice(0, 22);
+    }
+  }
   if (view === "search") {
     const q = (query ?? "").replace(/^https?:\/\//i, "");
     return q.slice(0, 20) || "Search";
@@ -100,16 +161,17 @@ function formatTitle(view: AppView | "search", subMode?: string | null, query?: 
       url: "Live Probe",
       github: "GitHub Audit",
     };
-    return names[subMode] ?? "Red-Shield";
+    return names[subMode] ?? "AppSec Scanner";
   }
   if (view === "gold" && subMode) {
-    return subMode === "url" ? "URL Crawl" : "HAR Modeler";
+    return subMode === "url" ? "URL Crawl" : "Traffic Model";
   }
   const mod = SHOWCASE_MODULES.find((m) => m.id === view);
   return mod?.name ?? "RedLoop";
 }
 
 export function SecBrowserShell() {
+  const headerRef = useRef<HTMLElement>(null);
   const omniboxRef = useRef<HTMLInputElement>(null);
   const nextTabId = useRef(2);
 
@@ -121,18 +183,28 @@ export function SecBrowserShell() {
     "tab-1": { stack: [{ view: "home", title: "New Tab" }], idx: 0 },
   });
 
-  // Left Kali Tools Drawer starts closed so the browser opens as clean/minimal as Chrome
   const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false);
   const [omniboxText, setOmniboxText] = useState("");
   const [omniboxFocused, setOmniboxFocused] = useState(false);
   const [kernelOnline, setKernelOnline] = useState<boolean | null>(null);
 
+  // Desktop Chromium Engine State
+  const isDesktop = useSyncExternalStore(
+    () => () => {},
+    () => Boolean(getDesktopBridge()),
+    () => false,
+  );
+  const [captureEnabled, setCaptureEnabled] = useState(false);
+  const [capturedTraffic, setCapturedTraffic] = useState<CapturedTrafficEvent[]>([]);
+  const [auditsByTab, setAuditsByTab] = useState<Record<string, ActivePageAudit>>({});
+  const [auditPopoverOpen, setAuditPopoverOpen] = useState(false);
+
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
     [tabs, activeTabId],
   );
-
   const activeUri = formatTabUri(activeTab);
+  const activeAudit = auditsByTab[activeTab.id] ?? null;
 
   useEffect(() => {
     let active = true;
@@ -147,6 +219,87 @@ export function SecBrowserShell() {
       active = false;
     };
   }, []);
+
+  // Wire Electron Desktop events (navigation updates, live header audits, live traffic capture)
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+
+    const unsubTab = bridge.onTabState((ev) => {
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === ev.tabId
+            ? {
+                ...t,
+                url: ev.url || t.url,
+                title: ev.title ? ev.title.slice(0, 24) : t.title,
+                canGoBack: ev.canGoBack,
+                canGoForward: ev.canGoForward,
+                isLoading: ev.isLoading,
+              }
+            : t,
+        ),
+      );
+      if (ev.tabId === activeTabId && ev.url && !omniboxFocused) {
+        setOmniboxText(ev.url);
+      }
+    });
+
+    const unsubAudit = bridge.onPageAudit((ev) => {
+      setAuditsByTab((prev) => ({ ...prev, [ev.tabId]: ev }));
+      if (ev.tabId === activeTabId) {
+        updateFindingsContext({ activePage: ev });
+      }
+    });
+
+    const unsubTraffic = bridge.onTrafficEvent((ev) => {
+      setCapturedTraffic((prev) => [...prev.slice(-249), ev]);
+    });
+
+    const unsubNewTab = bridge.onOpenNewTab((req) => {
+      const id = `tab-${nextTabId.current++}`;
+      const title = formatTitle("web", null, undefined, req.url);
+      const entry: TabEntry = {
+        id,
+        view: "web",
+        title,
+        url: req.url,
+        isolated: Boolean(req.isolated),
+        reloadKey: 0,
+      };
+      setTabs((prev) => [...prev, entry]);
+      setHistoryByTab((prev) => ({
+        ...prev,
+        [id]: { stack: [{ view: "web", title, url: req.url }], idx: 0 },
+      }));
+      setActiveTabId(id);
+      setOmniboxText(req.url);
+      bridge.navigateTab(id, req.url, Boolean(req.isolated));
+    });
+
+    return () => {
+      unsubTab();
+      unsubAudit();
+      unsubTraffic();
+      unsubNewTab();
+    };
+  }, [activeTabId, omniboxFocused]);
+
+  // Keep Electron WebContentsView visibility & bounds synced with active tab and overlays
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const h = headerRef.current?.getBoundingClientRect().height ?? 86;
+    bridge.setActiveView({
+      tabId: activeTab.id,
+      isWebTab: activeTab.view === "web",
+      overlayOpen: toolsDrawerOpen || omniboxFocused || auditPopoverOpen,
+      headerHeight: h,
+    });
+    if (activeTab.view === "web") {
+      updateFindingsContext({ activePage: auditsByTab[activeTab.id] ?? null });
+    }
+  }, [activeTab.id, activeTab.view, toolsDrawerOpen, omniboxFocused, auditPopoverOpen, auditsByTab]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -166,48 +319,86 @@ export function SecBrowserShell() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const navigateTab = (
-    tabId: string,
-    next: { view: AppView | "search"; subMode?: string | null; target?: string; query?: string },
-    pushHistory = true,
-  ) => {
-    const title = formatTitle(next.view, next.subMode, next.query);
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === tabId
-          ? {
-              ...t,
+  const navigateTab = useCallback(
+    (
+      tabId: string,
+      next: {
+        view: AppView | "search" | "web";
+        subMode?: string | null;
+        target?: string;
+        query?: string;
+        url?: string;
+      },
+      pushHistory = true,
+    ) => {
+      const title = formatTitle(next.view, next.subMode, next.query, next.url);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                view: next.view,
+                title,
+                subMode: next.subMode ?? null,
+                target: next.target,
+                query: next.query,
+                url: next.url ?? t.url,
+                reloadKey: next.target || next.subMode ? t.reloadKey + 1 : t.reloadKey,
+              }
+            : t,
+        ),
+      );
+      if (pushHistory) {
+        setHistoryByTab((prev) => {
+          const cur = prev[tabId] ?? { stack: [], idx: -1 };
+          const sliced = cur.stack.slice(0, cur.idx + 1);
+          const snap: NavSnapshot = {
+            view: next.view,
+            title,
+            subMode: next.subMode ?? null,
+            target: next.target,
+            query: next.query,
+            url: next.url,
+          };
+          const nextStack = [...sliced, snap];
+          return { ...prev, [tabId]: { stack: nextStack, idx: nextStack.length - 1 } };
+        });
+      }
+      setOmniboxText(
+        next.view === "web"
+          ? next.url ?? ""
+          : next.view === "search"
+          ? next.query ?? ""
+          : formatTabUri({
+              id: tabId,
               view: next.view,
               title,
-              subMode: next.subMode ?? null,
-              target: next.target,
+              subMode: next.subMode,
               query: next.query,
-              reloadKey: next.target || next.subMode ? t.reloadKey + 1 : t.reloadKey,
-            }
-          : t,
-      ),
-    );
-    if (pushHistory) {
-      setHistoryByTab((prev) => {
-        const cur = prev[tabId] ?? { stack: [], idx: -1 };
-        const sliced = cur.stack.slice(0, cur.idx + 1);
-        const snap: NavSnapshot = {
-          view: next.view,
-          title,
-          subMode: next.subMode ?? null,
-          target: next.target,
-          query: next.query,
-        };
-        const nextStack = [...sliced, snap];
-        return { ...prev, [tabId]: { stack: nextStack, idx: nextStack.length - 1 } };
-      });
-    }
-    setOmniboxText(
-      next.view === "search" ? next.query ?? "" : formatTabUri({ id: tabId, view: next.view, title, subMode: next.subMode, query: next.query, reloadKey: 0 }),
-    );
-    setOmniboxFocused(false);
-    setToolsDrawerOpen(false);
-  };
+              reloadKey: 0,
+            }),
+      );
+      setOmniboxFocused(false);
+      setToolsDrawerOpen(false);
+      setAuditPopoverOpen(false);
+    },
+    [],
+  );
+
+  const openExternalUrlInTab = useCallback(
+    (rawUrl: string) => {
+      const url = rawUrl.trim();
+      if (!url) return;
+      const bridge = getDesktopBridge();
+      if (bridge) {
+        navigateTab(activeTab.id, { view: "web", url });
+        bridge.navigateTab(activeTab.id, url, Boolean(activeTab.isolated));
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    },
+    [activeTab.id, activeTab.isolated, navigateTab],
+  );
 
   const openOrSwitchView = (
     view: AppView,
@@ -226,6 +417,7 @@ export function SecBrowserShell() {
       setActiveTabId(existing.id);
       setOmniboxText(formatTabUri(existing));
       setToolsDrawerOpen(false);
+      setAuditPopoverOpen(false);
       return;
     }
 
@@ -260,6 +452,7 @@ export function SecBrowserShell() {
       setActiveTabId(id);
       setOmniboxText(formatTabUri(entry));
       setToolsDrawerOpen(false);
+      setAuditPopoverOpen(false);
       return;
     }
 
@@ -273,22 +466,32 @@ export function SecBrowserShell() {
   const switchToTab = (tab: TabEntry) => {
     setActiveTabId(tab.id);
     setOmniboxText(formatTabUri(tab));
+    setAuditPopoverOpen(false);
   };
 
-  const addNewTab = () => {
+  const addNewTab = (isolated = false) => {
     const id = `tab-${nextTabId.current++}`;
-    const entry: TabEntry = { id, view: "home", title: "New Tab", reloadKey: 0 };
+    const title = isolated ? "Isolated Tab" : "New Tab";
+    const entry: TabEntry = {
+      id,
+      view: "home",
+      title,
+      isolated,
+      reloadKey: 0,
+    };
     setTabs((prev) => [...prev, entry]);
     setHistoryByTab((prev) => ({
       ...prev,
-      [id]: { stack: [{ view: "home", title: "New Tab" }], idx: 0 },
+      [id]: { stack: [{ view: "home", title }], idx: 0 },
     }));
     setActiveTabId(id);
     setOmniboxText("");
+    setAuditPopoverOpen(false);
   };
 
   const closeTab = (id: string) => {
     if (tabs.length <= 1) return;
+    getDesktopBridge()?.closeTab(id);
     const idx = tabs.findIndex((t) => t.id === id);
     const filtered = tabs.filter((t) => t.id !== id);
     setTabs(filtered);
@@ -300,6 +503,11 @@ export function SecBrowserShell() {
   };
 
   const goBack = () => {
+    const bridge = getDesktopBridge();
+    if (activeTab.view === "web" && bridge && activeTab.canGoBack) {
+      bridge.goBack(activeTab.id);
+      return;
+    }
     const h = historyByTab[activeTab.id];
     if (!h || h.idx <= 0) return;
     const nextIdx = h.idx - 1;
@@ -309,6 +517,11 @@ export function SecBrowserShell() {
   };
 
   const goForward = () => {
+    const bridge = getDesktopBridge();
+    if (activeTab.view === "web" && bridge && activeTab.canGoForward) {
+      bridge.goForward(activeTab.id);
+      return;
+    }
     const h = historyByTab[activeTab.id];
     if (!h || h.idx >= h.stack.length - 1) return;
     const nextIdx = h.idx + 1;
@@ -318,6 +531,11 @@ export function SecBrowserShell() {
   };
 
   const reloadActiveTab = () => {
+    const bridge = getDesktopBridge();
+    if (activeTab.view === "web" && bridge) {
+      bridge.reload(activeTab.id);
+      return;
+    }
     setTabs((prev) =>
       prev.map((t) => (t.id === activeTab.id ? { ...t, reloadKey: t.reloadKey + 1 } : t)),
     );
@@ -332,11 +550,23 @@ export function SecBrowserShell() {
       return;
     }
     if (ql.startsWith("redloop://")) {
-      const mod = ql.replace("redloop://", "").split("/")[0];
+      const parts = ql.replace("redloop://", "").split("/");
+      const mod = parts[0];
+      const subMode = parts[1] ?? null;
       if (mod === "arena" || mod === "shield" || mod === "eye" || mod === "gold" || mod === "gpt") {
-        navigateTab(activeTab.id, { view: mod });
+        navigateTab(activeTab.id, { view: mod, subMode });
         return;
       }
+    }
+    // Direct URL or bare domain inside Electron Desktop opens natively in WebContentsView
+    const bridge = getDesktopBridge();
+    const looksLikeUrl =
+      /^https?:\/\//i.test(q) ||
+      (/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:\/.*)?$/.test(q) && !q.includes(" "));
+    if (bridge && looksLikeUrl) {
+      const fullUrl = /^https?:\/\//i.test(q) ? q : `https://${q}`;
+      openExternalUrlInTab(fullUrl);
+      return;
     }
     navigateTab(activeTab.id, { view: "search", query: q });
   };
@@ -347,9 +577,43 @@ export function SecBrowserShell() {
     omniboxRef.current?.blur();
   };
 
+  const toggleLiveCapture = async () => {
+    const bridge = getDesktopBridge();
+    const next = !captureEnabled;
+    setCaptureEnabled(next);
+    if (bridge) {
+      await bridge.setCaptureEnabled(next);
+    }
+  };
+
+  const sendCapturedTrafficToAnalyzer = () => {
+    if (capturedTraffic.length === 0) return;
+    const ndjson = capturedTraffic
+      .map((ev) =>
+        JSON.stringify({
+          ts: ev.ts,
+          role: ev.role,
+          actor: ev.actor,
+          method: ev.method,
+          path: ev.path,
+          status: ev.status,
+          note: `${ev.resourceType}; ${ev.note}`.trim(),
+        }),
+      )
+      .join("\n");
+    updateFindingsContext({ pendingTrafficTrace: ndjson });
+    openOrSwitchView("gold", { subMode: "trace" });
+  };
+
   const curHist = historyByTab[activeTab.id];
-  const canBack = Boolean(curHist && curHist.idx > 0);
-  const canForward = Boolean(curHist && curHist.idx < curHist.stack.length - 1);
+  const canBack =
+    activeTab.view === "web"
+      ? Boolean(activeTab.canGoBack)
+      : Boolean(curHist && curHist.idx > 0);
+  const canForward =
+    activeTab.view === "web"
+      ? Boolean(activeTab.canGoForward)
+      : Boolean(curHist && curHist.idx < curHist.stack.length - 1);
 
   const matchingQuickTools = useMemo(() => {
     const q = omniboxText.trim().toLowerCase();
@@ -362,8 +626,11 @@ export function SecBrowserShell() {
   return (
     <div className="min-h-screen flex flex-col text-zinc-200">
       {/* ==================== CHROME-MINIMAL 2-ROW TOP FRAME ==================== */}
-      <header className="sticky top-0 z-40 bg-zinc-950/90 backdrop-blur-md border-b border-red-950/40 select-none">
-        {/* ROW 1: Chrome Tab Strip */}
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-40 bg-zinc-950/95 backdrop-blur-md border-b border-red-950/40 select-none"
+      >
+        {/* ROW 1: Browser Tab Strip */}
         <div className="flex items-end gap-1 px-2.5 pt-2 h-10 overflow-x-auto">
           {tabs.map((tab) => {
             const active = tab.id === activeTab.id;
@@ -372,7 +639,7 @@ export function SecBrowserShell() {
                 key={tab.id}
                 onClick={() => switchToTab(tab)}
                 className={[
-                  "group flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-t-xl text-xs max-w-[190px] flex-shrink-0 cursor-pointer transition-colors",
+                  "group flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-t-xl text-xs max-w-[200px] flex-shrink-0 cursor-pointer transition-colors",
                   active
                     ? "bg-[#150c10] text-zinc-100 border-t border-x border-red-900/40"
                     : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200",
@@ -380,10 +647,17 @@ export function SecBrowserShell() {
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full flex-shrink-0 ${
-                    active ? "bg-red-500" : "bg-zinc-600"
+                    tab.isolated
+                      ? "bg-amber-400"
+                      : active
+                      ? "bg-red-500"
+                      : "bg-zinc-600"
                   }`}
+                  title={tab.isolated ? "Isolated Ephemeral Sandbox Tab" : undefined}
                 />
-                <span className="truncate text-[11px]">{tab.title}</span>
+                <span className="truncate text-[11px]">
+                  {tab.isolated ? `[ISO] ${tab.title}` : tab.title}
+                </span>
                 {tabs.length > 1 && (
                   <button
                     type="button"
@@ -403,28 +677,42 @@ export function SecBrowserShell() {
 
           <button
             type="button"
-            onClick={addNewTab}
+            onClick={() => addNewTab(false)}
             className="h-7 w-7 mb-0.5 rounded-full hover:bg-zinc-800/80 text-zinc-400 hover:text-white flex items-center justify-center text-sm flex-shrink-0 transition-colors"
             title="New Tab"
           >
             +
           </button>
+
+          {isDesktop && (
+            <button
+              type="button"
+              onClick={() => addNewTab(true)}
+              className="h-7 px-2 mb-0.5 rounded-full hover:bg-amber-500/15 border border-transparent hover:border-amber-500/40 text-amber-300/80 hover:text-amber-200 flex items-center justify-center text-[10px] font-mono flex-shrink-0 transition-colors"
+              title="New Isolated Ephemeral Sandbox Tab (zero shared cookies or storage)"
+            >
+              + ISO
+            </button>
+          )}
         </div>
 
-        {/* ROW 2: Symmetric Chrome Toolbar (Tools + Nav Left · Dead-Center Omnibox · Balanced Right) */}
+        {/* ROW 2: Symmetric Browser Toolbar */}
         <div className="flex md:grid md:grid-cols-[1fr_minmax(0,640px)_1fr] items-center gap-2.5 px-3 py-1.5 bg-[#150c10]">
-          {/* Left: Kali Tools Button + Chrome Nav Arrows */}
+          {/* Left: Tools Button + Nav Arrows */}
           <div className="flex items-center gap-1 flex-shrink-0">
             <button
               type="button"
-              onClick={() => setToolsDrawerOpen((o) => !o)}
+              onClick={() => {
+                setToolsDrawerOpen((o) => !o);
+                setAuditPopoverOpen(false);
+              }}
               className={[
                 "inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-xs font-medium transition-colors mr-1",
                 toolsDrawerOpen
                   ? "bg-red-600/25 text-red-200 border border-red-500/50"
                   : "text-zinc-300 hover:bg-white/[0.07]",
               ].join(" ")}
-              title="Open Kali-Red Security Tools Menu"
+              title="Open RedLoop Security Workspaces"
             >
               <svg className="w-3.5 h-3.5 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M4 6h16M4 12h16M4 18h10" />
@@ -456,7 +744,7 @@ export function SecBrowserShell() {
               className="h-8 w-8 rounded-full hover:bg-white/[0.07] flex items-center justify-center text-zinc-300 text-sm"
               title="Reload"
             >
-              ↻
+              {activeTab.isLoading ? "·" : "↻"}
             </button>
             <button
               type="button"
@@ -468,7 +756,7 @@ export function SecBrowserShell() {
             </button>
           </div>
 
-          {/* CENTER UPPER SEARCH & ADDRESS BAR (Optically Centered) */}
+          {/* CENTER OMNIBOX + LIVE HEADER SECURITY BADGE */}
           <div className="relative flex-1 w-full">
             <form
               onSubmit={handleOmniboxSubmit}
@@ -497,9 +785,22 @@ export function SecBrowserShell() {
                 onFocus={() => setOmniboxFocused(true)}
                 onBlur={() => window.setTimeout(() => setOmniboxFocused(false), 160)}
                 onChange={(e) => setOmniboxText(e.target.value)}
-                placeholder="Search RedLoop or type a URL"
+                placeholder="Search web, CVE, IP, hash, repo or enter URL..."
                 className="flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none min-w-0"
               />
+
+              {activeTab.view === "web" && activeAudit && (
+                <button
+                  type="button"
+                  onClick={() => setAuditPopoverOpen((o) => !o)}
+                  className={`px-2 py-0.5 rounded-full border text-[10px] font-mono font-semibold flex-shrink-0 ${
+                    GRADE_STYLE[activeAudit.grade]
+                  }`}
+                  title="Live HTTP Security Header Grade (click to inspect)"
+                >
+                  {activeAudit.grade} · {activeAudit.score}
+                </button>
+              )}
 
               {omniboxText && (
                 <button
@@ -522,11 +823,11 @@ export function SecBrowserShell() {
                     className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-red-500/10 text-left text-xs text-zinc-100"
                   >
                     <span className="text-red-400">🔍</span>
-                    <span className="truncate">Search Cyber Index for &ldquo;{omniboxText.trim()}&rdquo;</span>
+                    <span className="truncate">Open or Search &ldquo;{omniboxText.trim()}&rdquo;</span>
                   </button>
                 )}
 
-                {matchingQuickTools.slice(0, 4).map((m) => (
+                {matchingQuickTools.slice(0, 5).map((m) => (
                   <button
                     key={m.id}
                     type="button"
@@ -542,13 +843,131 @@ export function SecBrowserShell() {
                 ))}
               </div>
             )}
+
+            {/* Live Header Audit Popover */}
+            {auditPopoverOpen && activeAudit && (
+              <div className="absolute right-0 mt-1.5 w-80 sm:w-96 rounded-2xl border border-zinc-800 bg-zinc-950/95 backdrop-blur-xl shadow-2xl p-4 z-50 space-y-3 text-xs">
+                <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+                  <div>
+                    <div className="font-semibold text-zinc-100">Live Page Header Audit</div>
+                    <div className="text-[10px] font-mono text-zinc-500 truncate max-w-[240px]">
+                      {activeAudit.url}
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full border font-mono text-xs font-semibold ${
+                      GRADE_STYLE[activeAudit.grade]
+                    }`}
+                  >
+                    {activeAudit.grade} ({activeAudit.score}/100)
+                  </span>
+                </div>
+
+                {activeAudit.missingHeaders.length > 0 && (
+                  <div>
+                    <div className="text-[10px] font-mono uppercase text-zinc-500 mb-1">
+                      Missing Headers
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {activeAudit.missingHeaders.map((h) => (
+                        <span
+                          key={h}
+                          className="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-[10px] font-mono text-amber-300"
+                        >
+                          {h}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeAudit.issues.length > 0 && (
+                  <ul className="space-y-1 text-[11px] text-zinc-300 list-disc pl-4">
+                    {activeAudit.issues.map((iss, i) => (
+                      <li key={i}>{iss}</li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="flex flex-wrap gap-2 pt-1 border-t border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openOrSwitchView("shield", { subMode: "url", target: activeAudit.url })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-red-600/20 border border-red-500/40 text-red-200 text-[11px] font-mono hover:bg-red-600/30"
+                  >
+                    Probe in Scanner →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openOrSwitchView("gold", { subMode: "url", target: activeAudit.url })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-700 text-zinc-200 text-[11px] font-mono hover:border-red-500/40"
+                  >
+                    Crawl Boundaries →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openOrSwitchView("gpt")}
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-700 text-zinc-200 text-[11px] font-mono hover:border-red-500/40"
+                  >
+                    Ask Copilot →
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Right: Balanced Chrome Status & Quick New Tab Action */}
+          {/* Right: Live Capture + DevTools + Backend Status */}
           <div className="flex items-center justify-end gap-1.5 flex-shrink-0">
+            {isDesktop && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleLiveCapture}
+                  className={[
+                    "inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full text-[11px] font-mono border transition-colors",
+                    captureEnabled
+                      ? "border-red-500/70 bg-red-500/20 text-red-200"
+                      : "border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200",
+                  ].join(" ")}
+                  title="Toggle live HTTP traffic capture into Traffic Analyzer"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      captureEnabled ? "bg-red-500 animate-pulse" : "bg-zinc-600"
+                    }`}
+                  />
+                  <span>{captureEnabled ? "REC" : "Capture"}</span>
+                </button>
+
+                {capturedTraffic.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={sendCapturedTrafficToAnalyzer}
+                    className="px-2.5 h-7 rounded-full border border-amber-500/50 bg-amber-500/15 text-[11px] font-mono text-amber-200 hover:bg-amber-500/25 transition-colors"
+                    title="Send captured live HTTP requests straight into Traffic Analyzer"
+                  >
+                    Analyze ({capturedTraffic.length})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => getDesktopBridge()?.toggleDevTools(activeTab.id)}
+                  className="hidden sm:inline-flex items-center justify-center px-2 h-7 rounded-full border border-zinc-800 hover:border-zinc-600 text-[10px] font-mono text-zinc-400 hover:text-zinc-200 transition-colors"
+                  title="Toggle Chromium DevTools"
+                >
+                  &lt;/&gt;
+                </button>
+              </>
+            )}
+
             <span
-              className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-[11px] font-mono text-zinc-400"
-              title="Backend API Status"
+              className="inline-flex items-center gap-1.5 px-2 h-8 rounded-full text-[11px] font-mono text-zinc-400"
+              title="Backend Security Engine Status"
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
@@ -559,30 +978,21 @@ export function SecBrowserShell() {
                     : "bg-zinc-500"
                 }`}
               />
-              <span className="hidden md:inline">
+              <span className="hidden lg:inline">
                 {kernelOnline === true ? "Ready" : kernelOnline === false ? "Offline" : "..."}
               </span>
             </span>
-
-            <button
-              type="button"
-              onClick={addNewTab}
-              title="New Tab"
-              className="hidden sm:flex h-8 w-8 rounded-full hover:bg-white/[0.07] items-center justify-center text-zinc-400 hover:text-white text-base transition-colors"
-            >
-              +
-            </button>
           </div>
         </div>
       </header>
 
-      {/* ==================== KALI-RED SLIDE-OUT TOOLS DRAWER (On Demand) ==================== */}
+      {/* ==================== SLIDE-OUT TOOLS DRAWER (On Demand) ==================== */}
       {toolsDrawerOpen && (
         <div className="fixed inset-0 top-[84px] z-50 flex">
-          <aside className="w-68 bg-zinc-950/95 backdrop-blur-xl border-r border-red-900/50 p-3 flex flex-col overflow-y-auto space-y-4 shadow-2xl pl-fade-rise">
+          <aside className="w-72 bg-zinc-950/95 backdrop-blur-xl border-r border-red-900/50 p-3 flex flex-col overflow-y-auto space-y-4 shadow-2xl pl-fade-rise">
             <div className="flex items-center justify-between px-1 pb-2 border-b border-zinc-800/80">
               <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-red-400 font-semibold">
-                RedLoop Tools
+                RedLoop Workspaces
               </span>
               <button
                 type="button"
@@ -593,7 +1003,7 @@ export function SecBrowserShell() {
               </button>
             </div>
 
-            {KALI_TOOL_GROUPS.map((grp) => (
+            {TOOL_GROUPS.map((grp) => (
               <div key={grp.heading} className="space-y-1">
                 <div className="px-2 font-mono text-[10px] uppercase tracking-wider text-zinc-500">
                   {grp.heading}
@@ -608,13 +1018,7 @@ export function SecBrowserShell() {
                     className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-red-500/10 border border-transparent hover:border-red-500/30 text-left text-xs text-zinc-200 transition-colors"
                   >
                     <span>{item.label}</span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded font-mono text-[9px] ${
-                        item.live === false
-                          ? "bg-amber-500/15 text-amber-300"
-                          : "bg-red-500/15 text-red-300"
-                      }`}
-                    >
+                    <span className="px-1.5 py-0.5 rounded font-mono text-[9px] bg-red-500/15 text-red-300">
                       {item.badge}
                     </span>
                   </button>
@@ -652,12 +1056,21 @@ export function SecBrowserShell() {
                 />
               )}
 
+              {tab.view === "web" && (
+                <div className="py-16 text-center text-xs font-mono text-zinc-500">
+                  {isDesktop
+                    ? `Rendering ${tab.url ?? "website"} inside Chromium engine...`
+                    : `Opened ${tab.url ?? "website"}`}
+                </div>
+              )}
+
               {tab.view === "search" && tab.query && (
                 <SearchResultsView
                   key={`${tab.query}-${tab.reloadKey}`}
                   query={tab.query}
                   onSearch={runSearchQuery}
                   onOpenTool={(view, opts) => openOrSwitchView(view, opts)}
+                  onOpenUrl={isDesktop ? openExternalUrlInTab : undefined}
                 />
               )}
 
@@ -683,7 +1096,7 @@ export function SecBrowserShell() {
               )}
 
               {tab.view === "gpt" && (
-                <RedGptPanel onNavigate={(v) => openOrSwitchView(v)} />
+                <SecurityCopilot onNavigate={(v) => openOrSwitchView(v)} />
               )}
             </div>
           );

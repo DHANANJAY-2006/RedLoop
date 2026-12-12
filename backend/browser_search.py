@@ -1,19 +1,22 @@
 """RedLoop Cyber Browser Search & Direct Navigation Engine (/api/search).
 
-Behaves cleanly like Google Chrome + Google Search:
+Supports:
 - Direct URLs / bare domains (amazon.com, https://example.com): SSRF-validated
   then returns `redirectUrl` so the browser tab navigates straight to the site.
 - Threat Indicators & Dev Targets: public IPv4 -> Shodan InternetDB,
   CVE/GHSA -> OSV.dev, MD5/SHA-256 -> MalwareBazaar, owner/repo -> GitHub API.
-- General & Cyber Queries: searches RedLoop tools, cyber knowledge base,
-  live DuckDuckGo Instant Answer, Wikipedia + Wikidata official websites (P856),
-  and GitHub repositories so users can open any website directly in the same tab.
+- Quick prefixes: `cve:...`, `ip:...`, `hash:...`, `gh:...`
+- General & Cyber Web Search:
+  1. Local SearXNG instance (`SEARXNG_URL`, unlimited private Docker search)
+  2. Optional Tavily (`TAVILY_API_KEY`) or Keenable (`KEENABLE_API_KEY`)
+  3. DuckDuckGo Instant Answer + Wikipedia + Wikidata official websites (P856) + GitHub
 """
 
 from __future__ import annotations
 
 import html
 import ipaddress
+import os
 import re
 from typing import Any
 
@@ -27,28 +30,28 @@ IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 HASH_RE = re.compile(r"^([a-fA-F0-9]{32}|[a-fA-F0-9]{64})$")
 REPO_RE = re.compile(r"^(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/.*)?$", re.I)
 
-RELOOP_TOOLS_INDEX: list[dict[str, Any]] = [
+REDLOOP_TOOLS_INDEX: list[dict[str, Any]] = [
     {
-        "title": "Red-Arena · Autonomous Purple-Team Simulation",
-        "breadcrumb": "redloop.sec › tools › red-arena",
+        "title": "Detection Lab · Purple-Team Attack & Sigma Simulator",
+        "breadcrumb": "redloop://arena",
         "category": "RedLoop Tool",
         "view": "arena",
         "subMode": None,
-        "summary": "Runs an autonomous Red AI attacker against a sandboxed target (/t) while Blue AI writes Sigma YAML rules graded against 200 benign traffic logs.",
-        "tags": ["arena", "purple team", "red team", "blue team", "sigma", "sqli", "path traversal", "brute force", "simulation"],
+        "summary": "Runs an autonomous attacker against a sandboxed target (/t) while the defender writes Sigma YAML rules graded against 200 benign traffic logs.",
+        "tags": ["detection lab", "arena", "purple team", "red team", "blue team", "sigma", "sqli", "sql injection", "path traversal", "brute force", "simulation"],
     },
     {
-        "title": "Red-Shield · Code Audit (SAST & Secrets)",
-        "breadcrumb": "redloop.sec › tools › red-shield › code-audit",
+        "title": "AppSec Scanner · Code Audit (SAST & Secrets)",
+        "breadcrumb": "redloop://shield/code",
         "category": "RedLoop Tool",
         "view": "shield",
         "subMode": "code",
         "summary": "Multi-file static code analyzer detecting leaked AWS/GitHub/AI/Slack secrets, PEM keys, SQL injection, eval(), SSRF, path traversal, JWT bypasses, and DOM XSS.",
-        "tags": ["shield", "sast", "code audit", "secrets", "aws key", "sql injection", "xss", "ssrf", "jwt", "static analysis", "sarif"],
+        "tags": ["appsec", "scanner", "shield", "sast", "code audit", "secrets", "aws key", "sql injection", "xss", "ssrf", "jwt", "static analysis", "sarif"],
     },
     {
-        "title": "Red-Shield · Dependency CVE Audit (OSV.dev)",
-        "breadcrumb": "redloop.sec › tools › red-shield › dependencies",
+        "title": "AppSec Scanner · Dependency CVE Audit (OSV.dev)",
+        "breadcrumb": "redloop://shield/dependencies",
         "category": "RedLoop Tool",
         "view": "shield",
         "subMode": "dependencies",
@@ -56,8 +59,8 @@ RELOOP_TOOLS_INDEX: list[dict[str, Any]] = [
         "tags": ["dependencies", "osv", "cve", "sbom", "cyclonedx", "openvex", "npm", "pypi", "package.json", "requirements.txt", "supply chain"],
     },
     {
-        "title": "Red-Shield · Live Probe (HTTP / TLS / Headers)",
-        "breadcrumb": "redloop.sec › tools › red-shield › live-probe",
+        "title": "AppSec Scanner · Live Probe (HTTP / TLS / Headers)",
+        "breadcrumb": "redloop://shield/url",
         "category": "RedLoop Tool",
         "view": "shield",
         "subMode": "url",
@@ -65,8 +68,8 @@ RELOOP_TOOLS_INDEX: list[dict[str, Any]] = [
         "tags": ["live probe", "http", "https", "tls", "ssl", "headers", "csp", "hsts", "cors", "cookies", "dast"],
     },
     {
-        "title": "Red-Shield · GitHub Posture & Actions CI Audit",
-        "breadcrumb": "redloop.sec › tools › red-shield › github-audit",
+        "title": "AppSec Scanner · GitHub Posture & Actions CI Audit",
+        "breadcrumb": "redloop://shield/github",
         "category": "RedLoop Tool",
         "view": "shield",
         "subMode": "github",
@@ -74,31 +77,31 @@ RELOOP_TOOLS_INDEX: list[dict[str, Any]] = [
         "tags": ["github", "actions", "workflow", "posture", "repo", "pat", "supply chain"],
     },
     {
-        "title": "Red-Eye · Digital Forensics & Incident Lab",
-        "breadcrumb": "redloop.sec › tools › red-eye",
+        "title": "Forensics Lab · Logs, PCAP & Threat IOCs",
+        "breadcrumb": "redloop://eye",
         "category": "RedLoop Tool",
         "view": "eye",
         "subMode": None,
         "summary": "Parses LOG, JSON, CSV, .REG, XML, .PCAP, and .PCAPNG files with SHA-256 chain of custody, 21 MITRE ATT&CK rules, Shodan InternetDB & MalwareBazaar IOCs.",
-        "tags": ["eye", "forensics", "dfir", "pcap", "pcapng", "wireshark", "mitre", "shodan", "malwarebazaar", "abuseipdb", "timeline", "rag", "ioc", "anomaly"],
+        "tags": ["forensics", "dfir", "eye", "pcap", "pcapng", "wireshark", "mitre", "shodan", "malwarebazaar", "abuseipdb", "timeline", "rag", "ioc", "anomaly"],
     },
     {
-        "title": "Red-Gold · Behavioral Model & Access Boundaries",
-        "breadcrumb": "redloop.sec › tools › red-gold",
+        "title": "Traffic Analyzer · Live Capture, Workflows & Access Matrix",
+        "breadcrumb": "redloop://gold/url",
         "category": "RedLoop Tool",
         "view": "gold",
         "subMode": "url",
-        "summary": "Crawls public URLs or sanitizes HAR/Nginx traces, reconstructs SYNTRIX workflows, builds GHOSTTRACE Role × URL permission matrices, and scores trust boundaries.",
-        "tags": ["gold", "syntrix", "ghosttrace", "har", "nginx", "burp", "zap", "semgrep", "trivy", "idor", "rbac", "access control", "graph", "crawl"],
+        "summary": "Captures live browser traffic, crawls public URLs or sanitizes HAR/Nginx traces, reconstructs workflows, builds Role × URL permission matrices, and scores trust boundaries.",
+        "tags": ["traffic analyzer", "gold", "syntrix", "ghosttrace", "har", "nginx", "burp", "zap", "semgrep", "trivy", "idor", "rbac", "access control", "graph", "crawl"],
     },
     {
-        "title": "Red-GPT · Security Copilot (Under Construction)",
-        "breadcrumb": "redloop.sec › tools › red-gpt",
+        "title": "Security Copilot · Cross-Module Findings Assistant",
+        "breadcrumb": "redloop://gpt",
         "category": "RedLoop Tool",
         "view": "gpt",
         "subMode": None,
-        "summary": "Upcoming conversational assistant for explaining RedLoop findings and tuning detection workflows.",
-        "tags": ["gpt", "copilot", "assistant"],
+        "summary": "Reads findings from AppSec Scanner, Forensics Lab, and Traffic Analyzer to prioritize risks and explain remediation steps in plain English.",
+        "tags": ["copilot", "assistant", "ai", "gpt", "explain", "remediation"],
     },
 ]
 
@@ -109,6 +112,7 @@ TECH_KB: list[dict[str, Any]] = [
         "category": "Vulnerability Theory",
         "summary": "Occurs when untrusted input is concatenated directly into SQL queries. Mitigate with parameterized prepared statements instead of string concatenation.",
         "recommendedView": "arena",
+        "recommendedLabel": "Test in Detection Lab →",
         "tags": ["sqli", "sql injection", "cwe-89", "database", "sqlite", "postgres", "mysql", "sqlmap"],
     },
     {
@@ -117,6 +121,7 @@ TECH_KB: list[dict[str, Any]] = [
         "category": "Web Security",
         "summary": "Injecting untrusted scripts into browser pages. Prevent with contextual escaping, safe framework bindings, and strict Content-Security-Policy (CSP).",
         "recommendedView": "shield",
+        "recommendedLabel": "Test in AppSec Scanner →",
         "tags": ["xss", "cross site scripting", "innerhtml", "csp", "dom", "cwe-79", "javascript"],
     },
     {
@@ -125,6 +130,7 @@ TECH_KB: list[dict[str, Any]] = [
         "category": "Server Security",
         "summary": "Tricking servers into fetching internal resources (127.0.0.1, RFC1918 IPs, cloud metadata). Prevent via DNS resolution checks and strict URL allowlisting.",
         "recommendedView": "shield",
+        "recommendedLabel": "Test in AppSec Scanner →",
         "tags": ["ssrf", "server side request forgery", "metadata", "169.254.169.254", "cwe-918", "localhost"],
     },
     {
@@ -133,14 +139,16 @@ TECH_KB: list[dict[str, Any]] = [
         "category": "Access Control",
         "summary": "Failing to check resource ownership when an authenticated caller swaps an ID (e.g. /orders/1042) to read another user's private records.",
         "recommendedView": "gold",
+        "recommendedLabel": "Inspect in Traffic Analyzer →",
         "tags": ["idor", "bola", "access control", "authorization", "owasp", "rbac", "privilege escalation"],
     },
     {
         "title": "MITRE ATT&CK Framework",
         "breadcrumb": "attack.mitre.org › matrices › enterprise",
         "category": "Threat Intelligence",
-        "summary": "Global knowledge base mapping real adversary Tactics and Techniques (T1110 Brute Force, T1059 Command Execution, T1486 Impact). Used across Red-Eye.",
+        "summary": "Global knowledge base mapping real adversary Tactics and Techniques (T1110 Brute Force, T1059 Command Execution, T1486 Impact). Used across Forensics Lab.",
         "recommendedView": "eye",
+        "recommendedLabel": "Open Forensics Lab →",
         "tags": ["mitre", "att&ck", "attack", "tactics", "techniques", "t1110", "t1059"],
     },
     {
@@ -149,6 +157,7 @@ TECH_KB: list[dict[str, Any]] = [
         "category": "Detection Engineering",
         "summary": "Open, generic YAML signature format allowing defenders to describe suspicious log patterns once and convert them to SIEM queries.",
         "recommendedView": "arena",
+        "recommendedLabel": "Test in Detection Lab →",
         "tags": ["sigma", "yaml", "siem", "soc", "detection", "splunk", "elastic"],
     },
 ]
@@ -173,7 +182,7 @@ def _match_local_kb(query: str) -> list[dict[str, Any]]:
                 score += 3
         return score
 
-    for item in RELOOP_TOOLS_INDEX:
+    for item in REDLOOP_TOOLS_INDEX:
         sc = _score_entry(item)
         if sc > 0:
             scored_tools.append((sc, item))
@@ -210,7 +219,7 @@ def _match_local_kb(query: str) -> list[dict[str, Any]]:
                 "summary": k["summary"],
                 "actionView": k["recommendedView"],
                 "actionSubMode": None,
-                "actionLabel": f"Test in Red-{k['recommendedView'].title()} →" if k["recommendedView"] != "home" else "Start Page",
+                "actionLabel": k["recommendedLabel"],
             }
         )
     return results
@@ -219,7 +228,6 @@ def _match_local_kb(query: str) -> list[dict[str, Any]]:
 def _pick_best_official_url(urls: list[str]) -> str | None:
     if not urls:
         return None
-    # Prefer HTTPS .com or .org shortest URL cleanly
     scored = sorted(
         urls,
         key=lambda u: (
@@ -231,15 +239,134 @@ def _pick_best_official_url(urls: list[str]) -> str | None:
     return scored[0]
 
 
+async def _search_searxng(client: httpx.AsyncClient, query: str, seen_urls: set[str]) -> list[dict[str, Any]]:
+    """Query local Docker SearXNG instance if available."""
+    base = (os.environ.get("SEARXNG_URL") or "").strip().rstrip("/")
+    candidates = [base] if base else ["http://searxng:8080", "http://localhost:8888"]
+    for url_base in candidates:
+        try:
+            r = await client.get(
+                f"{url_base}/search",
+                params={"q": query, "format": "json", "language": "en"},
+                headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
+                timeout=3.5,
+            )
+            if r.status_code != 200:
+                continue
+            payload = r.json()
+            out: list[dict[str, Any]] = []
+            for row in (payload.get("results") or [])[:8]:
+                href = str(row.get("url") or "").strip()
+                if not href.startswith(("http://", "https://")) or href in seen_urls:
+                    continue
+                seen_urls.add(href)
+                title = str(row.get("title") or href).strip()
+                snippet = str(row.get("content") or "Web search result via local SearXNG.").strip()
+                engine = str(row.get("engine") or "SearXNG")
+                out.append(
+                    {
+                        "kind": "web_article",
+                        "title": title,
+                        "breadcrumb": href,
+                        "badge": f"SearXNG · {engine}",
+                        "summary": snippet[:280],
+                        "url": href,
+                    }
+                )
+            if out:
+                return out
+        except Exception:
+            continue
+    return []
+
+
+async def _search_tavily_or_keenable(
+    client: httpx.AsyncClient, query: str, seen_urls: set[str]
+) -> list[dict[str, Any]]:
+    """Optional free-tier API search providers (Tavily or Keenable)."""
+    out: list[dict[str, Any]] = []
+    tavily_key = (os.environ.get("TAVILY_API_KEY") or "").strip()
+    if tavily_key:
+        try:
+            r = await client.post(
+                "https://api.tavily.com/search",
+                json={
+                    "api_key": tavily_key,
+                    "query": query,
+                    "search_depth": "basic",
+                    "max_results": 6,
+                },
+                timeout=5.0,
+            )
+            if r.status_code == 200:
+                for row in (r.json().get("results") or [])[:6]:
+                    href = str(row.get("url") or "").strip()
+                    if not href.startswith(("http://", "https://")) or href in seen_urls:
+                        continue
+                    seen_urls.add(href)
+                    out.append(
+                        {
+                            "kind": "web_article",
+                            "title": str(row.get("title") or href),
+                            "breadcrumb": href,
+                            "badge": "Tavily Web",
+                            "summary": str(row.get("content") or "")[:280],
+                            "url": href,
+                        }
+                    )
+                if out:
+                    return out
+        except Exception:
+            pass
+
+    keenable_key = (os.environ.get("KEENABLE_API_KEY") or "").strip()
+    if keenable_key:
+        try:
+            r = await client.get(
+                "https://api.keenable.ai/v1/search",
+                params={"q": query, "limit": 6},
+                headers={"Authorization": f"Bearer {keenable_key}"},
+                timeout=5.0,
+            )
+            if r.status_code == 200:
+                rows = r.json().get("results") or r.json().get("data") or []
+                for row in rows[:6]:
+                    href = str(row.get("url") or row.get("link") or "").strip()
+                    if not href.startswith(("http://", "https://")) or href in seen_urls:
+                        continue
+                    seen_urls.add(href)
+                    out.append(
+                        {
+                            "kind": "web_article",
+                            "title": str(row.get("title") or href),
+                            "breadcrumb": href,
+                            "badge": "Keenable Web",
+                            "summary": str(row.get("snippet") or row.get("description") or "")[:280],
+                            "url": href,
+                        }
+                    )
+        except Exception:
+            pass
+    return out
+
+
 async def _search_web_and_official_sites(query: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """Combine live DuckDuckGo Instant Answer + Wikipedia + Wikidata P856 Official Websites."""
+    """Combine SearXNG / Tavily / Keenable + DuckDuckGo Instant Answer + Wikipedia + Wikidata P856."""
     results: list[dict[str, Any]] = []
     card: dict[str, Any] | None = None
     seen_urls: set[str] = set()
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            # Query Wikipedia + DuckDuckGo in parallel cleanly
+            # 1. Local Docker SearXNG (unlimited) or Tavily/Keenable
+            searx_hits = await _search_searxng(client, query, seen_urls)
+            if searx_hits:
+                results.extend(searx_hits)
+            else:
+                api_hits = await _search_tavily_or_keenable(client, query, seen_urls)
+                results.extend(api_hits)
+
+            # 2. Wikipedia + Wikidata official website (P856) + DuckDuckGo Instant Answer
             wiki_resp = await client.get(
                 "https://en.wikipedia.org/w/api.php",
                 params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 4},
@@ -261,7 +388,6 @@ async def _search_web_and_official_sites(query: str) -> tuple[dict[str, Any] | N
                             }
                         )
 
-            # Resolve official website URLs (Wikidata P856) for top matching Wikipedia entities
             if wiki_titles:
                 wd_resp = await client.get(
                     "https://www.wikidata.org/w/api.php",
@@ -294,7 +420,7 @@ async def _search_web_and_official_sites(query: str) -> tuple[dict[str, Any] | N
                                     "title": f"{best_url.replace('https://', '').replace('http://', '').rstrip('/')} — Official Site",
                                     "breadcrumb": best_url,
                                     "badge": "Official Website",
-                                    "summary": f"{desc_en}. Click to go directly to {best_url}.",
+                                    "summary": f"{desc_en}. Click to open {best_url}.",
                                     "url": best_url,
                                 }
                             )
@@ -306,7 +432,6 @@ async def _search_web_and_official_sites(query: str) -> tuple[dict[str, Any] | N
                                     "url": best_url,
                                 }
 
-            # DuckDuckGo Instant Answer enrichment
             ddg_resp = await client.get(
                 "https://api.duckduckgo.com/",
                 params={"q": query, "format": "json", "no_html": 1, "skip_disambig": 1},
@@ -382,7 +507,7 @@ async def _search_github_topics(query: str) -> list[dict[str, Any]]:
                         "actionView": "shield",
                         "actionSubMode": "github",
                         "actionTarget": full_name,
-                        "actionLabel": "Audit in Red-Shield →",
+                        "actionLabel": "Audit in AppSec Scanner →",
                     }
                 )
             return out
@@ -394,6 +519,12 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
     q = (raw_query or "").strip()
     if not q:
         raise ValueError("Enter a website, search query, CVE, IPv4, GitHub repo, or hash.")
+
+    # Optional quick prefix shortcuts (cve:, ip:, hash:, gh:)
+    for prefix in ("cve:", "ip:", "hash:", "gh:"):
+        if q.lower().startswith(prefix):
+            q = q[len(prefix):].strip()
+            break
 
     results: list[dict[str, Any]] = []
     knowledge_card: dict[str, Any] | None = None
@@ -424,7 +555,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                 "subtitle": "RFC1918 / Localhost Address",
                 "facts": [{"label": "Scope", "value": "Internal Only (Not Routed Publicly)"}],
                 "actionView": "eye",
-                "actionLabel": "Analyze Logs in Red-Eye →",
+                "actionLabel": "Analyze Logs in Forensics Lab →",
             }
         else:
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -444,7 +575,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         ],
                         "url": f"https://www.shodan.io/host/{q}",
                         "actionView": "eye",
-                        "actionLabel": "Investigate in Red-Eye →",
+                        "actionLabel": "Investigate in Forensics Lab →",
                     }
                     results.append(
                         {
@@ -455,7 +586,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                             "summary": f"Ports: {ports} | Hostnames: {hosts} | CVEs: {vulns}",
                             "url": f"https://www.shodan.io/host/{q}",
                             "actionView": "eye",
-                            "actionLabel": "Open Red-Eye Forensics →",
+                            "actionLabel": "Open Forensics Lab →",
                         }
                     )
 
@@ -478,7 +609,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                             "summary": f"Signature: {sig} | Type: {item.get('file_type')} | Reporter: {item.get('reporter')}",
                             "url": f"https://bazaar.abuse.ch/browse.php?search={q}",
                             "actionView": "eye",
-                            "actionLabel": "Open Red-Eye Forensics →",
+                            "actionLabel": "Open Forensics Lab →",
                         }
                     )
                 else:
@@ -490,7 +621,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                             "badge": "Not Found",
                             "summary": f"Query status: {j.get('query_status', 'hash_not_found')}. Not present in MalwareBazaar.",
                             "actionView": "eye",
-                            "actionLabel": "Analyze in Red-Eye →",
+                            "actionLabel": "Analyze in Forensics Lab →",
                         }
                     )
 
@@ -515,7 +646,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                     "url": f"https://osv.dev/vulnerability/{v.get('id')}",
                     "actionView": "shield",
                     "actionSubMode": "dependencies",
-                    "actionLabel": "Scan Manifest in Red-Shield →",
+                    "actionLabel": "Scan Manifest in AppSec Scanner →",
                 }
                 results.append(
                     {
@@ -527,7 +658,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         "url": f"https://osv.dev/vulnerability/{v.get('id')}",
                         "actionView": "shield",
                         "actionSubMode": "dependencies",
-                        "actionLabel": "Check Dependencies in Red-Shield →",
+                        "actionLabel": "Check Dependencies in AppSec Scanner →",
                     }
                 )
 
@@ -559,17 +690,16 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                             "actionView": "shield",
                             "actionSubMode": "github",
                             "actionTarget": slug,
-                            "actionLabel": f"Audit {slug} in Red-Shield →",
+                            "actionLabel": f"Audit {slug} in AppSec Scanner →",
                         }
                     )
 
-    # 6. General & Cyber Web Search -> Official Websites + DuckDuckGo + Wikipedia + RedLoop + GitHub
+    # 6. General & Cyber Web Search -> SearXNG/Tavily + Official Sites + DuckDuckGo + Wikipedia + RedLoop + GitHub
     else:
         local_matches = _match_local_kb(q)
         web_card, web_hits = await _search_web_and_official_sites(q)
         gh_hits = await _search_github_topics(q)
 
-        # Prioritize direct official website links first, then RedLoop tools, then Wikipedia/DDG, then GitHub
         official = [x for x in web_hits if x["kind"] == "web_official"]
         articles = [x for x in web_hits if x["kind"] != "web_official"]
         results.extend(official)

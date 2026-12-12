@@ -1026,7 +1026,7 @@ def build_sarif(target: str, findings: list[dict[str, Any]]) -> dict[str, Any]:
             {
                 "tool": {
                     "driver": {
-                        "name": "RedLoop Red-Shield",
+                        "name": "RedLoop AppSec Scanner",
                         "informationUri": "https://github.com/DHANANJAY-2006/RedLoop",
                         "rules": list(rules_map.values()),
                     }
@@ -1064,7 +1064,7 @@ def build_cyclonedx(target: str, components: list[dict[str, str]], findings: lis
         "version": 1,
         "metadata": {
             "timestamp": now,
-            "tools": [{"name": "RedLoop Red-Shield", "version": "0.1.0"}],
+            "tools": [{"name": "RedLoop AppSec Scanner", "version": "0.1.0"}],
             "component": {"type": "application", "name": target},
         },
         "components": bom_components,
@@ -1087,7 +1087,7 @@ def build_openvex(target: str, findings: list[dict[str, Any]]) -> dict[str, Any]
     return {
         "@context": "https://openvex.dev/ns/v0.2.0",
         "@id": f"urn:redloop:vex:{_fingerprint([target, now])}",
-        "author": "RedLoop Red-Shield",
+        "author": "RedLoop AppSec Scanner",
         "timestamp": now,
         "version": 1,
         "statements": statements,
@@ -1096,7 +1096,7 @@ def build_openvex(target: str, findings: list[dict[str, Any]]) -> dict[str, Any]
 
 def build_fix_brief(target: str, policy: dict[str, Any], findings: list[dict[str, Any]]) -> str:
     lines = [
-        f"# Red-Shield Fix Brief — `{target}`",
+        f"# AppSec Scanner Fix Brief — `{target}`",
         "",
         f"- **Policy Gate:** {policy['status']} (`fail_on={policy['fail_on']}`)",
         f"- **Risk Score:** {policy['risk_score']} / 100",

@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { API_BASE } from "@/lib/useCampaign";
+import { updateFindingsContext } from "@/lib/findingsStore";
 import { RevealSection } from "./RevealSection";
 
 type ShieldMode = "code" | "dependencies" | "url" | "github";
@@ -302,6 +303,21 @@ export function RedShield({
         setResultsByMode((prev) => ({ ...prev, [mode]: parsed }));
         setExpandedFp(parsed.findings[0]?.fingerprint ?? null);
         setEditorOpen(false);
+        updateFindingsContext({
+          scanner: {
+            mode,
+            target: parsed.target,
+            policy: { status: parsed.policy.status, score: parsed.policy.risk_score },
+            findings: parsed.findings.slice(0, 12).map((f) => ({
+              severity: f.severity,
+              title: f.title,
+              cwe: f.cwe ?? undefined,
+              remediation: f.remediation,
+              description: f.description,
+            })),
+            updatedAt: Date.now(),
+          },
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Network error");
@@ -995,7 +1011,7 @@ export function RedShield({
         <RevealSection title={`${activeMeta.name} · Release Pipeline`}>
           <p>
             Every <span className="text-red-400 font-semibold">{activeMeta.name}</span>{" "}
-            run feeds directly into Red-Shield&apos;s release gate: findings are
+            run feeds directly into AppSec Scanner&apos;s release gate: findings are
             scored (`0–100`), deduplicated against your saved baseline
             fingerprints, and exported as{" "}
             <span className="text-zinc-200 font-mono">SARIF 2.1.0</span>,{" "}

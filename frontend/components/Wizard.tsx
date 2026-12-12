@@ -1,23 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { CampaignState } from "@/lib/useCampaign";
 import { Typewriter } from "./Typewriter";
 
 export function Wizard({ state }: { state: CampaignState }) {
-  const [revealed, setRevealed] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-
-  // Reset whenever a new campaign begins.
-  useEffect(() => {
-    if (state.status === "running") {
-      setRevealed(false);
-      setDismissed(false);
-    }
-  }, [state.status]);
+  const [revealedForText, setRevealedForText] = useState<string | null>(null);
+  const [dismissedForText, setDismissedForText] = useState<string | null>(null);
 
   const recapReady =
     !!state.recapText && (state.status === "done" || state.phase === "recap");
+
+  const revealed = revealedForText === state.recapText;
+  const dismissed = dismissedForText === state.recapText;
 
   if (!recapReady || dismissed) return null;
 
@@ -34,13 +29,13 @@ export function Wizard({ state }: { state: CampaignState }) {
             </p>
             <div className="mt-2 flex items-center gap-4">
               <button
-                onClick={() => setRevealed(true)}
+                onClick={() => setRevealedForText(state.recapText)}
                 className="text-red-400 hover:text-red-300 font-semibold"
               >
                 Yes →
               </button>
               <button
-                onClick={() => setDismissed(true)}
+                onClick={() => setDismissedForText(state.recapText)}
                 className="text-zinc-500 hover:text-zinc-300"
               >
                 Not today
@@ -56,7 +51,7 @@ export function Wizard({ state }: { state: CampaignState }) {
               startDelayMs={0}
             />
             <button
-              onClick={() => setDismissed(true)}
+              onClick={() => setDismissedForText(state.recapText)}
               className="mt-2 text-[10px] uppercase tracking-widest text-zinc-500 hover:text-zinc-300"
             >
               Dismiss

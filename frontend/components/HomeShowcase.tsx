@@ -19,7 +19,7 @@ export const SHOWCASE_MODULES: ShowcaseModule[] = [
     id: "arena",
     num: "01",
     kaliCategory: "Purple-Team Sim",
-    name: "Red-Arena",
+    name: "Detection Lab",
     subtitle: "Attack & Sigma Sim",
     live: true,
   },
@@ -27,7 +27,7 @@ export const SHOWCASE_MODULES: ShowcaseModule[] = [
     id: "shield",
     num: "02",
     kaliCategory: "Vulnerability Analysis",
-    name: "Red-Shield",
+    name: "AppSec Scanner",
     subtitle: "SAST · OSV · HTTP · GitHub",
     live: true,
   },
@@ -35,7 +35,7 @@ export const SHOWCASE_MODULES: ShowcaseModule[] = [
     id: "eye",
     num: "03",
     kaliCategory: "Digital Forensics",
-    name: "Red-Eye",
+    name: "Forensics Lab",
     subtitle: "Logs · PCAPNG · IOCs",
     live: true,
   },
@@ -43,17 +43,17 @@ export const SHOWCASE_MODULES: ShowcaseModule[] = [
     id: "gold",
     num: "04",
     kaliCategory: "Boundary Intel",
-    name: "Red-Gold",
-    subtitle: "SYNTRIX · GHOSTTRACE",
+    name: "Traffic Analyzer",
+    subtitle: "Live Capture · Workflows · Matrix",
     live: true,
   },
   {
     id: "gpt",
     num: "05",
     kaliCategory: "AI Assistant",
-    name: "Red-GPT",
-    subtitle: "Under Construction",
-    live: false,
+    name: "Security Copilot",
+    subtitle: "Cross-Module Explainer",
+    live: true,
   },
 ];
 
@@ -87,28 +87,35 @@ export function HomeShowcase({
           onClick={() => onSelectView("arena")}
           className="hover:text-white hover:underline transition-colors"
         >
-          Arena
+          Detection Lab
         </button>
         <button
           type="button"
           onClick={() => onSelectView("shield")}
           className="hover:text-white hover:underline transition-colors"
         >
-          Shield
+          Scanner
         </button>
         <button
           type="button"
           onClick={() => onSelectView("eye")}
           className="hover:text-white hover:underline transition-colors"
         >
-          Eye
+          Forensics
         </button>
         <button
           type="button"
           onClick={() => onSelectView("gold")}
           className="hover:text-white hover:underline transition-colors"
         >
-          Gold
+          Traffic
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectView("gpt")}
+          className="hover:text-white hover:underline transition-colors"
+        >
+          Copilot
         </button>
         <button
           type="button"

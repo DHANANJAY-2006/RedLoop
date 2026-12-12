@@ -17,12 +17,18 @@ env/
 .env.local
 .env.*.local
 
-# Node
+# Node / Next.js / Electron
 node_modules/
 .next/
 .turbo/
 dist/
+dist-electron/
+out/
+release/
 build/
+*.dmg
+*.exe
+*.AppImage
 
 # IDE / OS
 .DS_Store
@@ -33,17 +39,3 @@ build/
 backend/safe_files/
 backend/secrets.txt
 *.log
-
-# Internal — kept locally, not for the public repo
-PLAN.md
-DEPLOY.md
-frontend/AGENTS.md
-frontend/CLAUDE.md
-
-# Claude Code per-machine settings
-.claude/settings.local.json
-
-Makefile
-
-# Source video recordings — only the converted GIFs are committed
-assets/*.mov
