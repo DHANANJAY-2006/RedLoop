@@ -69,6 +69,7 @@ done
 iconutil -c icns "$ICONSET" -o "$APP_PATH/Contents/Resources/applet.icns"
 rm -rf "$ICON_TMP"
 
-# Refresh Finder/Launchpad icon cache for the new bundle
+# Re-sign bundle after replacing icon and refresh Finder/Launchpad cache
+codesign --force --deep --sign - "$APP_PATH" >/dev/null 2>&1 || true
 touch "$APP_PATH"
 echo "Installed $APP_PATH successfully!"
