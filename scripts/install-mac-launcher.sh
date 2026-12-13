@@ -75,9 +75,19 @@ PLIST="$APP_PATH/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName RedLoop" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string RedLoop" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.redloop.browser" "$PLIST"
 
-# Symlink Contents/Resources/app -> live electron/ folder so latest edits run automatically
+# Point Contents/Resources/app to live electron/dist/main.js without symlinks so codesign is 100% valid
 rm -rf "$APP_PATH/Contents/Resources/app" "$APP_PATH/Contents/Resources/default_app.asar"
-ln -s "$REPO_DIR/electron" "$APP_PATH/Contents/Resources/app"
+mkdir -p "$APP_PATH/Contents/Resources/app"
+cat > "$APP_PATH/Contents/Resources/app/package.json" << 'PKG'
+{
+  "name": "redloop-browser",
+  "version": "1.0.0",
+  "main": "main.js"
+}
+PKG
+cat > "$APP_PATH/Contents/Resources/app/main.js" << MAINJS
+require("$REPO_DIR/electron/dist/main.js");
+MAINJS
 
 codesign --force --deep --sign - "$APP_PATH" >/dev/null 2>&1 || true
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_PATH" >/dev/null 2>&1 || true
