@@ -36,10 +36,15 @@ cat > "$APP_PATH/Contents/Info.plist" << 'PLIST'
 </plist>
 PLIST
 
-cat > "$APP_PATH/Contents/MacOS/RedLoop" << LAUNCHER
-#!/usr/bin/env bash
-exec "$REPO_DIR/scripts/launch-redloop.sh"
-LAUNCHER
+cat > "$APP_PATH/Contents/MacOS/launcher.c" << LAUNCHER_C
+#include <unistd.h>
+int main(void) {
+    execl("/bin/bash", "bash", "$REPO_DIR/scripts/launch-redloop.sh", (char *)NULL);
+    return 1;
+}
+LAUNCHER_C
+clang -O2 "$APP_PATH/Contents/MacOS/launcher.c" -o "$APP_PATH/Contents/MacOS/RedLoop"
+rm -f "$APP_PATH/Contents/MacOS/launcher.c"
 chmod +x "$APP_PATH/Contents/MacOS/RedLoop"
 
 # Generate custom Obsidian + Kali-Red RedLoop .icns icon
