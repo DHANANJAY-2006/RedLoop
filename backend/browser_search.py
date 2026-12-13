@@ -1,24 +1,26 @@
 """RedLoop Cyber Browser Search & Direct Navigation Engine (/api/search).
 
-Supports:
-- Direct URLs / bare domains (amazon.com, https://example.com): SSRF-validated
+Zero-Docker, zero-API-key, unlimited search engine built for the RedLoop desktop browser:
+- Direct URLs / bare domains (amazon.in, https://example.com): SSRF-validated
   then returns `redirectUrl` so the browser tab navigates straight to the site.
 - Threat Indicators & Dev Targets: public IPv4 -> Shodan InternetDB,
   CVE/GHSA -> OSV.dev, MD5/SHA-256 -> MalwareBazaar, owner/repo -> GitHub API.
 - Quick prefixes: `cve:...`, `ip:...`, `hash:...`, `gh:...`
-- General & Cyber Web Search:
-  1. Local SearXNG instance (`SEARXNG_URL`, unlimited private Docker search)
-  2. Optional Tavily (`TAVILY_API_KEY`) or Keenable (`KEENABLE_API_KEY`)
-  3. DuckDuckGo Instant Answer + Wikipedia + Wikidata official websites (P856) + GitHub
+- General & Cyber Web Search (all parallel, zero keys, zero credits):
+  1. Direct Web Search (clean URLs, titles, snippets)
+  2. Wikipedia + Wikidata official websites (P856) + Instant Reference
+  3. StackOverflow & Hacker News tech/security discussions + GitHub Repositories
 """
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import html
 import ipaddress
-import os
 import re
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
@@ -29,6 +31,11 @@ CVE_RE = re.compile(r"^(CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4
 IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 HASH_RE = re.compile(r"^([a-fA-F0-9]{32}|[a-fA-F0-9]{64})$")
 REPO_RE = re.compile(r"^(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/.*)?$", re.I)
+
+WEB_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 REDLOOP_TOOLS_INDEX: list[dict[str, Any]] = [
     {
@@ -293,260 +300,225 @@ def _pick_best_official_url(urls: list[str]) -> str | None:
     return scored[0]
 
 
-async def _search_searxng(client: httpx.AsyncClient, query: str, seen_urls: set[str]) -> list[dict[str, Any]]:
-    """Query local Docker SearXNG instance if available."""
-    base = (os.environ.get("SEARXNG_URL") or "").strip().rstrip("/")
-    candidates = [base] if base else ["http://searxng:8080", "http://127.0.0.1:8888"]
-    for url_base in candidates:
-        try:
-            r = await client.get(
-                f"{url_base}/search",
-                params={"q": query, "format": "json", "language": "en"},
-                headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
-                timeout=3.5,
+def _unwrap_redirect_url(raw_href: str) -> str:
+    """Decode indirect tracking query params into direct target HTTPS/HTTP URLs."""
+    href = html.unescape(raw_href).strip()
+    if "bing.com/ck/a" in href:
+        u_param = (parse_qs(urlparse(href).query).get("u") or [""])[0]
+        if u_param.startswith("a1") and len(u_param) > 2:
+            b64 = u_param[2:]
+            b64 += "=" * (-len(b64) % 4)
+            try:
+                decoded = base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
+                if decoded.startswith(("http://", "https://")):
+                    return decoded
+            except Exception:
+                pass
+    return href
+
+
+async def _search_public_web(client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
+    """Zero-key, zero-Docker live web search returning direct URLs, titles, and snippets."""
+    out: list[dict[str, Any]] = []
+    try:
+        r = await client.get(
+            "https://www.bing.com/search",
+            params={"q": query, "count": 10},
+            headers={"User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9"},
+            follow_redirects=True,
+            timeout=5.5,
+        )
+        if r.status_code != 200:
+            return []
+        blocks = re.findall(r'<li class="b_algo"[^>]*>(.*?)</li>', r.text, re.S)
+        for block in blocks[:8]:
+            link_m = re.search(
+                r'<h2[^>]*>.*?<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+                block,
+                re.S,
             )
-            if r.status_code != 200:
+            if not link_m:
                 continue
-            payload = r.json()
-            out: list[dict[str, Any]] = []
-            for row in (payload.get("results") or [])[:8]:
-                href = str(row.get("url") or "").strip()
-                if not href.startswith(("http://", "https://")) or href in seen_urls:
-                    continue
-                seen_urls.add(href)
-                title = str(row.get("title") or href).strip()
-                snippet = str(row.get("content") or "Web search result.").strip()
+            target_url = _unwrap_redirect_url(link_m.group(1))
+            if not target_url.startswith(("http://", "https://")):
+                continue
+            title = html.unescape(re.sub(r"<[^>]+>", "", link_m.group(2))).strip()
+            snip_m = re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
+            snippet = (
+                html.unescape(re.sub(r"<[^>]+>", "", snip_m.group(1))).strip()
+                if snip_m
+                else "Web search result."
+            )
+            if title:
                 out.append(
                     {
                         "kind": "web_article",
                         "title": title,
-                        "breadcrumb": href,
+                        "breadcrumb": target_url,
                         "badge": "Web",
                         "summary": snippet[:280],
-                        "url": href,
+                        "url": target_url,
                     }
                 )
-            if out:
-                return out
-        except Exception:
-            continue
-    return []
-
-
-async def _search_tavily_or_keenable(
-    client: httpx.AsyncClient, query: str, seen_urls: set[str]
-) -> list[dict[str, Any]]:
-    """Optional free-tier API search providers (Tavily or Keenable)."""
-    out: list[dict[str, Any]] = []
-    tavily_key = (os.environ.get("TAVILY_API_KEY") or "").strip()
-    if tavily_key:
-        try:
-            r = await client.post(
-                "https://api.tavily.com/search",
-                json={
-                    "api_key": tavily_key,
-                    "query": query,
-                    "search_depth": "basic",
-                    "max_results": 6,
-                },
-                timeout=5.0,
-            )
-            if r.status_code == 200:
-                for row in (r.json().get("results") or [])[:6]:
-                    href = str(row.get("url") or "").strip()
-                    if not href.startswith(("http://", "https://")) or href in seen_urls:
-                        continue
-                    seen_urls.add(href)
-                    out.append(
-                        {
-                            "kind": "web_article",
-                            "title": str(row.get("title") or href),
-                            "breadcrumb": href,
-                            "badge": "Web",
-                            "summary": str(row.get("content") or "")[:280],
-                            "url": href,
-                        }
-                    )
-                if out:
-                    return out
-        except Exception:
-            pass
-
-    keenable_key = (os.environ.get("KEENABLE_API_KEY") or "").strip()
-    if keenable_key:
-        try:
-            r = await client.get(
-                "https://api.keenable.ai/v1/search",
-                params={"q": query, "limit": 6},
-                headers={"Authorization": f"Bearer {keenable_key}"},
-                timeout=5.0,
-            )
-            if r.status_code == 200:
-                rows = r.json().get("results") or r.json().get("data") or []
-                for row in rows[:6]:
-                    href = str(row.get("url") or row.get("link") or "").strip()
-                    if not href.startswith(("http://", "https://")) or href in seen_urls:
-                        continue
-                    seen_urls.add(href)
-                    out.append(
-                        {
-                            "kind": "web_article",
-                            "title": str(row.get("title") or href),
-                            "breadcrumb": href,
-                            "badge": "Web",
-                            "summary": str(row.get("snippet") or row.get("description") or "")[:280],
-                            "url": href,
-                        }
-                    )
-        except Exception:
-            pass
+    except Exception:
+        pass
     return out
 
 
-async def _search_web_and_official_sites(query: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """Combine SearXNG / Tavily / Keenable + DuckDuckGo Instant Answer + Wikipedia + Wikidata P856."""
+async def _search_wiki_and_instant(
+    client: httpx.AsyncClient, query: str
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Fetch Wikipedia articles, Wikidata official websites (P856), and Instant Answer cards."""
     results: list[dict[str, Any]] = []
     card: dict[str, Any] | None = None
     seen_urls: set[str] = set()
 
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            # 1. Local Docker SearXNG (unlimited) or Tavily/Keenable
-            searx_hits = await _search_searxng(client, query, seen_urls)
-            if searx_hits:
-                results.extend(searx_hits)
-            else:
-                api_hits = await _search_tavily_or_keenable(client, query, seen_urls)
-                results.extend(api_hits)
-
-            # 2. Wikipedia + Wikidata official website (P856) + DuckDuckGo Instant Answer
-            wiki_resp = await client.get(
+        wiki_resp, ddg_resp = await asyncio.gather(
+            client.get(
                 "https://en.wikipedia.org/w/api.php",
-                params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 4},
-                headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
-            )
-            wiki_titles: list[str] = []
-            wiki_rows: list[dict[str, str]] = []
-            if wiki_resp.status_code == 200:
-                for h in (wiki_resp.json().get("query") or {}).get("search") or []:
-                    t = str(h.get("title") or "")
-                    if t:
-                        wiki_titles.append(t)
-                        snippet = html.unescape(re.sub(r"<[^>]+>", "", str(h.get("snippet") or ""))).strip()
-                        wiki_rows.append(
-                            {
-                                "title": t,
-                                "snippet": snippet,
-                                "wikiUrl": f"https://en.wikipedia.org/wiki/{t.replace(' ', '_')}",
-                            }
-                        )
-
-            if wiki_titles:
-                wd_resp = await client.get(
-                    "https://www.wikidata.org/w/api.php",
-                    params={
-                        "action": "wbgetentities",
-                        "sites": "enwiki",
-                        "titles": "|".join(wiki_titles[:3]),
-                        "props": "claims|descriptions",
-                        "languages": "en",
-                        "format": "json",
-                    },
-                    headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
-                )
-                if wd_resp.status_code == 200:
-                    entities = (wd_resp.json().get("entities") or {}).values()
-                    for ent in entities:
-                        claims = ent.get("claims") or {}
-                        p856 = [
-                            str((c.get("mainsnak") or {}).get("datavalue", {}).get("value") or "")
-                            for c in (claims.get("P856") or [])
-                            if isinstance((c.get("mainsnak") or {}).get("datavalue"), dict)
-                        ]
-                        best_url = _pick_best_official_url([u for u in p856 if u.startswith("http")])
-                        if best_url and best_url not in seen_urls:
-                            seen_urls.add(best_url)
-                            desc_en = str(((ent.get("descriptions") or {}).get("en") or {}).get("value") or "Official Website")
-                            results.append(
-                                {
-                                    "kind": "web_official",
-                                    "title": f"{best_url.replace('https://', '').replace('http://', '').rstrip('/')} — Official Site",
-                                    "breadcrumb": best_url,
-                                    "badge": "Official Website",
-                                    "summary": f"{desc_en}. Click to open {best_url}.",
-                                    "url": best_url,
-                                }
-                            )
-                            if not card:
-                                card = {
-                                    "title": query.strip().title(),
-                                    "subtitle": desc_en,
-                                    "facts": [{"label": "Official Site", "value": best_url}],
-                                    "url": best_url,
-                                }
-
-            ddg_resp = await client.get(
+                params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 3},
+                headers={"User-Agent": "RedLoop-Browser/2.0"},
+            ),
+            client.get(
                 "https://api.duckduckgo.com/",
                 params={"q": query, "format": "json", "no_html": 1, "skip_disambig": 1},
-                headers={"User-Agent": "RedLoop-SecBrowser/2.0"},
-            )
-            if ddg_resp.status_code == 200:
-                d = ddg_resp.json()
-                abstract = str(d.get("AbstractText") or "").strip()
-                abs_url = str(d.get("AbstractURL") or "").strip()
-                heading = str(d.get("Heading") or query).strip()
-                if abstract and abs_url and abs_url not in seen_urls:
-                    seen_urls.add(abs_url)
-                    if card:
-                        card["facts"].append({"label": "Overview", "value": abstract[:280]})
-                    else:
-                        card = {
-                            "title": heading,
-                            "subtitle": str(d.get('AbstractSource') or 'Reference'),
-                            "facts": [{"label": "Overview", "value": abstract[:300]}],
-                            "url": abs_url,
-                        }
-                    results.append(
+                headers={"User-Agent": "RedLoop-Browser/2.0"},
+            ),
+            return_exceptions=True,
+        )
+
+        wiki_titles: list[str] = []
+        wiki_rows: list[dict[str, str]] = []
+        if isinstance(wiki_resp, httpx.Response) and wiki_resp.status_code == 200:
+            for h in (wiki_resp.json().get("query") or {}).get("search") or []:
+                t = str(h.get("title") or "")
+                if t:
+                    wiki_titles.append(t)
+                    snippet = html.unescape(re.sub(r"<[^>]+>", "", str(h.get("snippet") or ""))).strip()
+                    wiki_rows.append(
                         {
-                            "kind": "web_article",
-                            "title": f"{heading} ({d.get('AbstractSource') or 'Reference'})",
-                            "breadcrumb": abs_url,
-                            "badge": "Reference",
-                            "summary": abstract[:240],
-                            "url": abs_url,
+                            "title": t,
+                            "snippet": snippet,
+                            "wikiUrl": f"https://en.wikipedia.org/wiki/{t.replace(' ', '_')}",
                         }
                     )
 
-            for wr in wiki_rows[:3]:
-                if wr["wikiUrl"] not in seen_urls:
-                    seen_urls.add(wr["wikiUrl"])
-                    results.append(
-                        {
-                            "kind": "web_article",
-                            "title": f"{wr['title']} — Wikipedia",
-                            "breadcrumb": wr["wikiUrl"],
-                            "badge": "Wikipedia",
-                            "summary": f"{wr['snippet']}..." if wr["snippet"] else "Reference article.",
-                            "url": wr["wikiUrl"],
-                        }
-                    )
+        if wiki_titles:
+            wd_resp = await client.get(
+                "https://www.wikidata.org/w/api.php",
+                params={
+                    "action": "wbgetentities",
+                    "sites": "enwiki",
+                    "titles": "|".join(wiki_titles[:3]),
+                    "props": "claims|descriptions",
+                    "languages": "en",
+                    "format": "json",
+                },
+                headers={"User-Agent": "RedLoop-Browser/2.0"},
+            )
+            if wd_resp.status_code == 200:
+                for ent in (wd_resp.json().get("entities") or {}).values():
+                    claims = ent.get("claims") or {}
+                    p856 = [
+                        str((c.get("mainsnak") or {}).get("datavalue", {}).get("value") or "")
+                        for c in (claims.get("P856") or [])
+                        if isinstance((c.get("mainsnak") or {}).get("datavalue"), dict)
+                    ]
+                    best_url = _pick_best_official_url([u for u in p856 if u.startswith("http")])
+                    if best_url and best_url not in seen_urls:
+                        seen_urls.add(best_url)
+                        desc_en = str(((ent.get("descriptions") or {}).get("en") or {}).get("value") or "Official Website")
+                        results.append(
+                            {
+                                "kind": "web_official",
+                                "title": f"{best_url.replace('https://', '').replace('http://', '').rstrip('/')} — Official Site",
+                                "breadcrumb": best_url,
+                                "badge": "Official Website",
+                                "summary": f"{desc_en}. Click to open {best_url}.",
+                                "url": best_url,
+                            }
+                        )
+                        if not card:
+                            card = {
+                                "title": query.strip().title(),
+                                "subtitle": desc_en,
+                                "facts": [{"label": "Official Site", "value": best_url}],
+                                "url": best_url,
+                            }
+
+        if isinstance(ddg_resp, httpx.Response) and ddg_resp.status_code == 200:
+            d = ddg_resp.json()
+            abstract = str(d.get("AbstractText") or "").strip()
+            abs_url = str(d.get("AbstractURL") or "").strip()
+            heading = str(d.get("Heading") or query).strip()
+            if abstract and abs_url and abs_url not in seen_urls:
+                seen_urls.add(abs_url)
+                if card:
+                    card["facts"].append({"label": "Overview", "value": abstract[:280]})
+                else:
+                    card = {
+                        "title": heading,
+                        "subtitle": str(d.get("AbstractSource") or "Reference"),
+                        "facts": [{"label": "Overview", "value": abstract[:300]}],
+                        "url": abs_url,
+                    }
+                results.append(
+                    {
+                        "kind": "web_article",
+                        "title": f"{heading} ({d.get('AbstractSource') or 'Reference'})",
+                        "breadcrumb": abs_url,
+                        "badge": "Reference",
+                        "summary": abstract[:240],
+                        "url": abs_url,
+                    }
+                )
+
+        for wr in wiki_rows[:2]:
+            if wr["wikiUrl"] not in seen_urls:
+                seen_urls.add(wr["wikiUrl"])
+                results.append(
+                    {
+                        "kind": "web_article",
+                        "title": f"{wr['title']} — Wikipedia",
+                        "breadcrumb": wr["wikiUrl"],
+                        "badge": "Wikipedia",
+                        "summary": f"{wr['snippet']}..." if wr["snippet"] else "Reference article.",
+                        "url": wr["wikiUrl"],
+                    }
+                )
     except Exception:
         pass
     return card, results
 
 
-async def _search_github_topics(query: str) -> list[dict[str, Any]]:
+async def _search_tech_communities(client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
+    """Query zero-key StackOverflow, Hacker News, and GitHub repositories in parallel."""
+    out: list[dict[str, Any]] = []
     try:
-        async with httpx.AsyncClient(timeout=4.0) as client:
-            r = await client.get(
-                "https://api.github.com/search/repositories",
-                params={"q": query, "sort": "stars", "per_page": 2},
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "RedLoop-SecBrowser"},
-            )
-            if r.status_code != 200:
-                return []
-            out: list[dict[str, Any]] = []
-            for repo in (r.json().get("items") or [])[:2]:
+        so_req = client.get(
+            "https://api.stackexchange.com/2.3/search/advanced",
+            params={"order": "desc", "sort": "relevance", "site": "stackoverflow", "q": query, "pagesize": 2},
+            timeout=4.0,
+        )
+        hn_req = client.get(
+            "https://hn.algolia.com/api/v1/search",
+            params={"query": query, "hitsPerPage": 2},
+            timeout=4.0,
+        )
+        gh_req = client.get(
+            "https://api.github.com/search/repositories",
+            params={"q": query, "sort": "stars", "per_page": 2},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "RedLoop-Browser"},
+            timeout=4.0,
+        )
+
+        so_resp, hn_resp, gh_resp = await asyncio.gather(
+            so_req, hn_req, gh_req, return_exceptions=True
+        )
+
+        if isinstance(gh_resp, httpx.Response) and gh_resp.status_code == 200:
+            for repo in (gh_resp.json().get("items") or [])[:2]:
                 full_name = str(repo.get("full_name") or "")
                 html_url = str(repo.get("html_url") or f"https://github.com/{full_name}")
                 out.append(
@@ -563,9 +535,42 @@ async def _search_github_topics(query: str) -> list[dict[str, Any]]:
                         "actionLabel": "Audit in AppSec Scanner →",
                     }
                 )
-            return out
+
+        if isinstance(so_resp, httpx.Response) and so_resp.status_code == 200:
+            for q_item in (so_resp.json().get("items") or [])[:2]:
+                link = str(q_item.get("link") or "")
+                title = html.unescape(str(q_item.get("title") or ""))
+                if link and title:
+                    tags = ", ".join((q_item.get("tags") or [])[:3])
+                    out.append(
+                        {
+                            "kind": "web_article",
+                            "title": f"{title} — Stack Overflow",
+                            "breadcrumb": link,
+                            "badge": "Q&A",
+                            "summary": f"Score: {q_item.get('score', 0)} · Answers: {q_item.get('answer_count', 0)}" + (f" · Tags: {tags}" if tags else ""),
+                            "url": link,
+                        }
+                    )
+
+        if isinstance(hn_resp, httpx.Response) and hn_resp.status_code == 200:
+            for hit in (hn_resp.json().get("hits") or [])[:2]:
+                href = str(hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}")
+                title = str(hit.get("title") or "").strip()
+                if title and href.startswith("http"):
+                    out.append(
+                        {
+                            "kind": "web_article",
+                            "title": title,
+                            "breadcrumb": href,
+                            "badge": "Tech News",
+                            "summary": f"Points: {hit.get('points', 0)} · Comments: {hit.get('num_comments', 0)}",
+                            "url": href,
+                        }
+                    )
     except Exception:
-        return []
+        pass
+    return out
 
 
 async def run_browser_search(raw_query: str) -> dict[str, Any]:
@@ -573,7 +578,6 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
     if not q:
         raise ValueError("Enter a website, search query, CVE, IPv4, GitHub repo, or hash.")
 
-    # Optional quick prefix shortcuts (cve:, ip:, hash:, gh:)
     for prefix in ("cve:", "ip:", "hash:", "gh:"):
         if q.lower().startswith(prefix):
             q = q[len(prefix):].strip()
@@ -728,7 +732,7 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                 async with httpx.AsyncClient(timeout=6.0) as client:
                     r = await client.get(
                         f"https://api.github.com/repos/{slug}",
-                        headers={"Accept": "application/vnd.github+json", "User-Agent": "RedLoop-SecBrowser"},
+                        headers={"Accept": "application/vnd.github+json", "User-Agent": "RedLoop-Browser"},
                     )
                     desc = r.json().get("description") if r.status_code == 200 else "GitHub repository."
                     stars = r.json().get("stargazers_count", 0) if r.status_code == 200 else 0
@@ -747,18 +751,30 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         }
                     )
 
-    # 6. General & Cyber Web Search -> SearXNG/Tavily + Official Sites + DuckDuckGo + Wikipedia + RedLoop + GitHub
+    # 6. General & Cyber Web Search (parallel, zero-key, zero-Docker)
     else:
         local_matches = _match_local_kb(q)
-        web_card, web_hits = await _search_web_and_official_sites(q)
-        gh_hits = await _search_github_topics(q)
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            web_hits, (web_card, wiki_hits), comm_hits = await asyncio.gather(
+                _search_public_web(client, q),
+                _search_wiki_and_instant(client, q),
+                _search_tech_communities(client, q),
+            )
 
-        official = [x for x in web_hits if x["kind"] == "web_official"]
-        articles = [x for x in web_hits if x["kind"] != "web_official"]
-        results.extend(official)
-        results.extend(local_matches)
-        results.extend(articles)
-        results.extend(gh_hits)
+        official = [x for x in wiki_hits if x["kind"] == "web_official"]
+        articles = [x for x in wiki_hits if x["kind"] != "web_official"]
+
+        seen: set[str] = set()
+        for bucket in (official, local_matches, web_hits, articles, comm_hits):
+            for item in bucket:
+                u = item.get("url")
+                if u:
+                    norm = u.rstrip("/")
+                    if norm in seen:
+                        continue
+                    seen.add(norm)
+                results.append(item)
+
         knowledge_card = web_card
 
     return {

@@ -136,7 +136,6 @@ async function ensureBackendRunning() {
       env: {
         ...process.env,
         PYTHONPATH: BACKEND_DIR,
-        SEARXNG_URL: process.env.SEARXNG_URL || "http://127.0.0.1:8888",
       },
       stdio: "ignore",
     });
