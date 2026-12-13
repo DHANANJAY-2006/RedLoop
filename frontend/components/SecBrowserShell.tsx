@@ -390,8 +390,8 @@ export function SecBrowserShell() {
       const url = rawUrl.trim();
       if (!url) return;
       const bridge = getDesktopBridge();
+      navigateTab(activeTab.id, { view: "web", url });
       if (bridge) {
-        navigateTab(activeTab.id, { view: "web", url });
         bridge.navigateTab(activeTab.id, url, Boolean(activeTab.isolated));
       } else {
         window.open(url, "_blank", "noopener,noreferrer");
@@ -558,12 +558,11 @@ export function SecBrowserShell() {
         return;
       }
     }
-    // Direct URL or bare domain inside Electron Desktop opens natively in WebContentsView
-    const bridge = getDesktopBridge();
+    // Direct URL or bare domain opens cleanly without hiding the RedLoop browser bar
     const looksLikeUrl =
       /^https?:\/\//i.test(q) ||
       (/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:\/.*)?$/.test(q) && !q.includes(" "));
-    if (bridge && looksLikeUrl) {
+    if (looksLikeUrl) {
       const fullUrl = /^https?:\/\//i.test(q) ? q : `https://${q}`;
       openExternalUrlInTab(fullUrl);
       return;
@@ -724,35 +723,57 @@ export function SecBrowserShell() {
               type="button"
               onClick={goBack}
               disabled={!canBack}
-              className="h-8 w-8 rounded-full hover:bg-white/[0.07] disabled:opacity-30 flex items-center justify-center text-zinc-300 text-sm"
+              className="h-8 w-8 rounded-full hover:bg-white/[0.08] active:bg-white/[0.12] disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center text-zinc-300 transition-colors"
               title="Back"
+              aria-label="Back"
             >
-              ←
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M15 18l-6-6 6-6" />
+              </svg>
             </button>
             <button
               type="button"
               onClick={goForward}
               disabled={!canForward}
-              className="h-8 w-8 rounded-full hover:bg-white/[0.07] disabled:opacity-30 flex items-center justify-center text-zinc-300 text-sm"
+              className="h-8 w-8 rounded-full hover:bg-white/[0.08] active:bg-white/[0.12] disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center text-zinc-300 transition-colors"
               title="Forward"
+              aria-label="Forward"
             >
-              →
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M9 18l6-6-6-6" />
+              </svg>
             </button>
             <button
               type="button"
               onClick={reloadActiveTab}
-              className="h-8 w-8 rounded-full hover:bg-white/[0.07] flex items-center justify-center text-zinc-300 text-sm"
+              className="h-8 w-8 rounded-full hover:bg-white/[0.08] active:bg-white/[0.12] flex items-center justify-center text-zinc-300 transition-colors"
               title="Reload"
+              aria-label="Reload"
             >
-              {activeTab.isLoading ? "·" : "↻"}
+              <svg
+                className={`w-3.5 h-3.5 ${activeTab.isLoading ? "animate-spin text-red-400" : ""}`}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <path d="M21 3v6h-6" />
+              </svg>
             </button>
             <button
               type="button"
               onClick={() => navigateTab(activeTab.id, { view: "home" })}
-              className="hidden sm:flex h-8 w-8 rounded-full hover:bg-white/[0.07] flex items-center justify-center text-zinc-300 text-sm"
+              className="hidden sm:flex h-8 w-8 rounded-full hover:bg-white/[0.08] active:bg-white/[0.12] items-center justify-center text-zinc-300 transition-colors"
               title="Home"
+              aria-label="Home"
             >
-              ⌂
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 10.5L12 3l9 7.5" />
+                <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
+              </svg>
             </button>
           </div>
 
@@ -785,7 +806,7 @@ export function SecBrowserShell() {
                 onFocus={() => setOmniboxFocused(true)}
                 onBlur={() => window.setTimeout(() => setOmniboxFocused(false), 160)}
                 onChange={(e) => setOmniboxText(e.target.value)}
-                placeholder="Search web, CVE, IP, hash, repo or enter URL..."
+                placeholder="Search or enter URL"
                 className="flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none min-w-0"
               />
 
@@ -1015,12 +1036,9 @@ export function SecBrowserShell() {
                     onClick={() =>
                       openOrSwitchView(item.view, { subMode: item.subMode ?? null })
                     }
-                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-red-500/10 border border-transparent hover:border-red-500/30 text-left text-xs text-zinc-200 transition-colors"
+                    className="w-full flex items-center px-2.5 py-2 rounded-lg hover:bg-red-500/10 border border-transparent hover:border-red-500/30 text-left text-xs text-zinc-200 transition-colors"
                   >
                     <span>{item.label}</span>
-                    <span className="px-1.5 py-0.5 rounded font-mono text-[9px] bg-red-500/15 text-red-300">
-                      {item.badge}
-                    </span>
                   </button>
                 ))}
               </div>
@@ -1057,10 +1075,42 @@ export function SecBrowserShell() {
               )}
 
               {tab.view === "web" && (
-                <div className="py-16 text-center text-xs font-mono text-zinc-500">
-                  {isDesktop
-                    ? `Rendering ${tab.url ?? "website"} inside Chromium engine...`
-                    : `Opened ${tab.url ?? "website"}`}
+                <div className="max-w-xl mx-auto py-16 text-center space-y-4">
+                  <div className="text-sm font-medium text-zinc-200">
+                    {isDesktop
+                      ? `Rendering ${tab.url ?? "website"} inside RedLoop Chromium...`
+                      : `Opened ${tab.url ?? "website"} in a browser window`}
+                  </div>
+                  {!isDesktop && tab.url && (
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <a
+                        href={tab.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-4 py-2 rounded-full bg-red-600 hover:bg-red-500 text-xs font-semibold text-white transition-colors"
+                      >
+                        Open Site Again →
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openOrSwitchView("shield", { subMode: "url", target: tab.url })
+                        }
+                        className="px-4 py-2 rounded-full border border-zinc-700 hover:border-red-500/50 text-xs text-zinc-200 transition-colors"
+                      >
+                        Probe in AppSec Scanner
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openOrSwitchView("gold", { subMode: "url", target: tab.url })
+                        }
+                        className="px-4 py-2 rounded-full border border-zinc-700 hover:border-red-500/50 text-xs text-zinc-200 transition-colors"
+                      >
+                        Crawl in Traffic Analyzer
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1070,7 +1120,7 @@ export function SecBrowserShell() {
                   query={tab.query}
                   onSearch={runSearchQuery}
                   onOpenTool={(view, opts) => openOrSwitchView(view, opts)}
-                  onOpenUrl={isDesktop ? openExternalUrlInTab : undefined}
+                  onOpenUrl={openExternalUrlInTab}
                 />
               )}
 

@@ -159,7 +159,7 @@ export function HomeShowcase({
             <input
               value={heroQuery}
               onChange={(e) => setHeroQuery(e.target.value)}
-              placeholder="Search RedLoop or enter any website (e.g. amazon.com)"
+              placeholder="Search the web, CVE, IP, or enter a URL"
               className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-400 focus:outline-none min-w-0"
             />
 

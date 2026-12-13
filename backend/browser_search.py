@@ -261,14 +261,13 @@ async def _search_searxng(client: httpx.AsyncClient, query: str, seen_urls: set[
                     continue
                 seen_urls.add(href)
                 title = str(row.get("title") or href).strip()
-                snippet = str(row.get("content") or "Web search result via local SearXNG.").strip()
-                engine = str(row.get("engine") or "SearXNG")
+                snippet = str(row.get("content") or "Web search result.").strip()
                 out.append(
                     {
                         "kind": "web_article",
                         "title": title,
                         "breadcrumb": href,
-                        "badge": f"SearXNG · {engine}",
+                        "badge": "Web",
                         "summary": snippet[:280],
                         "url": href,
                     }
@@ -309,7 +308,7 @@ async def _search_tavily_or_keenable(
                             "kind": "web_article",
                             "title": str(row.get("title") or href),
                             "breadcrumb": href,
-                            "badge": "Tavily Web",
+                            "badge": "Web",
                             "summary": str(row.get("content") or "")[:280],
                             "url": href,
                         }
@@ -340,7 +339,7 @@ async def _search_tavily_or_keenable(
                             "kind": "web_article",
                             "title": str(row.get("title") or href),
                             "breadcrumb": href,
-                            "badge": "Keenable Web",
+                            "badge": "Web",
                             "summary": str(row.get("snippet") or row.get("description") or "")[:280],
                             "url": href,
                         }
@@ -449,7 +448,7 @@ async def _search_web_and_official_sites(query: str) -> tuple[dict[str, Any] | N
                     else:
                         card = {
                             "title": heading,
-                            "subtitle": f"DuckDuckGo · {d.get('AbstractSource') or 'Reference'}",
+                            "subtitle": str(d.get('AbstractSource') or 'Reference'),
                             "facts": [{"label": "Overview", "value": abstract[:300]}],
                             "url": abs_url,
                         }
@@ -458,7 +457,7 @@ async def _search_web_and_official_sites(query: str) -> tuple[dict[str, Any] | N
                             "kind": "web_article",
                             "title": f"{heading} ({d.get('AbstractSource') or 'Reference'})",
                             "breadcrumb": abs_url,
-                            "badge": "DuckDuckGo Instant",
+                            "badge": "Reference",
                             "summary": abstract[:240],
                             "url": abs_url,
                         }

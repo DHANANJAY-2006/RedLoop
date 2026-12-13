@@ -70,7 +70,7 @@ export function SearchResultsView({
           if (onOpenUrl) {
             onOpenUrl(parsed.redirectUrl);
           } else {
-            window.location.assign(parsed.redirectUrl);
+            window.open(parsed.redirectUrl, "_blank", "noopener,noreferrer");
           }
           return;
         }
@@ -150,13 +150,9 @@ export function SearchResultsView({
           ))}
         </div>
 
-        <a
-          href={`https://duckduckgo.com/?q=${encodeURIComponent(query)}`}
-          rel="noreferrer"
-          className="pb-2 text-[11px] font-mono text-zinc-400 hover:text-red-300 transition-colors"
-        >
-          More on DuckDuckGo →
-        </a>
+        <span className="pb-2 text-[11px] font-mono text-zinc-500">
+          RedLoop Search
+        </span>
       </div>
 
       <div className="text-xs text-zinc-500">
@@ -164,18 +160,14 @@ export function SearchResultsView({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left Google-Style Results Column (Same-Tab Direct Redirect on Click) */}
+        {/* Left Results Column */}
         <div className="lg:col-span-8 space-y-6">
           {filteredResults.length === 0 ? (
-            <div className="text-sm text-zinc-400 py-4 space-y-2">
-              <p>No direct results in this filter.</p>
-              <a
-                href={`https://duckduckgo.com/?q=${encodeURIComponent(query)}`}
-                rel="noreferrer"
-                className="text-sky-400 hover:underline text-sm inline-block"
-              >
-                Continue searching &ldquo;{query}&rdquo; on DuckDuckGo →
-              </a>
+            <div className="text-sm text-zinc-400 py-6 space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-950/50 p-5">
+              <p className="text-zinc-200 font-medium">No results found for &ldquo;{query}&rdquo;.</p>
+              <p className="text-xs text-zinc-500">
+                Try switching to the All tab, checking your spelling, or entering a full URL, CVE ID, IPv4 address, or GitHub repository (owner/repo).
+              </p>
             </div>
           ) : (
             filteredResults.map((item, i) => (
