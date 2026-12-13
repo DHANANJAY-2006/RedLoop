@@ -393,8 +393,6 @@ export function SecBrowserShell() {
       navigateTab(activeTab.id, { view: "web", url });
       if (bridge) {
         bridge.navigateTab(activeTab.id, url, Boolean(activeTab.isolated));
-      } else {
-        window.open(url, "_blank", "noopener,noreferrer");
       }
     },
     [activeTab.id, activeTab.isolated, navigateTab],
@@ -1062,6 +1060,8 @@ export function SecBrowserShell() {
                 isVisible
                   ? tab.view === "home"
                     ? "block h-full w-full px-4 md:px-6 py-2"
+                    : tab.view === "web"
+                    ? "block h-[calc(100vh-86px)] w-full"
                     : "block h-full px-4 md:px-6 py-3 mx-auto w-full max-w-7xl"
                   : "hidden"
               }
@@ -1075,43 +1075,56 @@ export function SecBrowserShell() {
               )}
 
               {tab.view === "web" && (
-                <div className="max-w-xl mx-auto py-16 text-center space-y-4">
-                  <div className="text-sm font-medium text-zinc-200">
-                    {isDesktop
-                      ? `Rendering ${tab.url ?? "website"} inside RedLoop Chromium...`
-                      : `Opened ${tab.url ?? "website"} in a browser window`}
+                isDesktop ? (
+                  <div className="py-16 text-center text-xs font-mono text-zinc-500">
+                    Rendering {tab.url ?? "website"} inside RedLoop Chromium...
                   </div>
-                  {!isDesktop && tab.url && (
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      <a
-                        href={tab.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-4 py-2 rounded-full bg-red-600 hover:bg-red-500 text-xs font-semibold text-white transition-colors"
-                      >
-                        Open Site Again →
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openOrSwitchView("shield", { subMode: "url", target: tab.url })
-                        }
-                        className="px-4 py-2 rounded-full border border-zinc-700 hover:border-red-500/50 text-xs text-zinc-200 transition-colors"
-                      >
-                        Probe in AppSec Scanner
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openOrSwitchView("gold", { subMode: "url", target: tab.url })
-                        }
-                        className="px-4 py-2 rounded-full border border-zinc-700 hover:border-red-500/50 text-xs text-zinc-200 transition-colors"
-                      >
-                        Crawl in Traffic Analyzer
-                      </button>
+                ) : (
+                  <div className="flex flex-col h-full w-full bg-zinc-950">
+                    <div className="flex items-center justify-between px-3 py-1.5 border-b border-zinc-800/80 bg-zinc-900/70 text-[11px] text-zinc-400">
+                      <span className="truncate font-mono">{tab.url}</span>
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openOrSwitchView("shield", { subMode: "url", target: tab.url })
+                          }
+                          className="px-2.5 py-0.5 rounded border border-zinc-700 hover:border-red-500/50 text-zinc-200 transition-colors"
+                        >
+                          Probe Headers
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openOrSwitchView("gold", { subMode: "url", target: tab.url })
+                          }
+                          className="px-2.5 py-0.5 rounded border border-zinc-700 hover:border-red-500/50 text-zinc-200 transition-colors"
+                        >
+                          Crawl Boundaries
+                        </button>
+                        {tab.url && (
+                          <a
+                            href={tab.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-0.5 rounded bg-red-600/20 border border-red-500/40 text-red-200 hover:bg-red-600/30 transition-colors"
+                          >
+                            Pop Out ↗
+                          </a>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
+                    {tab.url && (
+                      <iframe
+                        key={`${tab.id}-${tab.url}-${tab.reloadKey}`}
+                        src={tab.url}
+                        title={tab.title}
+                        className="flex-1 w-full border-0 bg-white"
+                        sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
+                      />
+                    )}
+                  </div>
+                )
               )}
 
               {tab.view === "search" && tab.query && (
