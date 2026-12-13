@@ -42,6 +42,14 @@ export type DesktopNewTabRequest = {
   isolated?: boolean;
 };
 
+export type DesktopCookieSummary = {
+  total: number;
+  noHttpOnly: number;
+  noSecure: number;
+  noSameSite: number;
+  cookies: { name: string; httpOnly: boolean; secure: boolean; sameSite: string }[];
+};
+
 const api = {
   isDesktop: true,
   navigateTab: (tabId: string, url: string, isolated = false) =>
@@ -59,6 +67,14 @@ const api = {
   toggleDevTools: (tabId: string) => ipcRenderer.invoke("browser:devtools", { tabId }),
   setCaptureEnabled: (enabled: boolean) =>
     ipcRenderer.invoke("browser:set-capture", { enabled }),
+  setBlockTrackers: (enabled: boolean) =>
+    ipcRenderer.invoke("browser:set-block-trackers", { enabled }),
+  setProxyMode: (mode: "direct" | "tor" | "custom", customRules?: string) =>
+    ipcRenderer.invoke("browser:set-proxy", { mode, customRules }),
+  inspectCookies: (tabId: string, url: string): Promise<DesktopCookieSummary> =>
+    ipcRenderer.invoke("browser:inspect-cookies", { tabId, url }),
+  clearSiteData: (tabId: string, url: string) =>
+    ipcRenderer.invoke("browser:clear-site-data", { tabId, url }),
 
   onTabState: (cb: (ev: DesktopTabStateEvent) => void) => {
     const handler = (_: unknown, ev: DesktopTabStateEvent) => cb(ev);
@@ -79,6 +95,11 @@ const api = {
     const handler = (_: unknown, ev: DesktopNewTabRequest) => cb(ev);
     ipcRenderer.on("redloop:open-new-tab", handler);
     return () => ipcRenderer.removeListener("redloop:open-new-tab", handler);
+  },
+  onTrackerCount: (cb: (count: number) => void) => {
+    const handler = (_: unknown, count: number) => cb(count);
+    ipcRenderer.on("redloop:tracker-count", handler);
+    return () => ipcRenderer.removeListener("redloop:tracker-count", handler);
   },
 };
 

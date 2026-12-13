@@ -62,10 +62,10 @@ const INITIAL: CampaignState = {
   messages: [],
 };
 
-// Connects to the FastAPI backend (Docker or local uvicorn on port 8080).
+// Connects to RedLoop's internal security engine (Docker or embedded local Python engine).
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ??
-  "http://localhost:8080";
+  "http://127.0.0.1:8080";
 
 export function useCampaign() {
   const [state, setState] = useState<CampaignState>(INITIAL);

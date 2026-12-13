@@ -1,5 +1,27 @@
-import { app, BaseWindow, ipcMain, session, WebContentsView } from "electron";
+import {
+  app,
+  BaseWindow,
+  ipcMain,
+  protocol,
+  session,
+  WebContentsView,
+} from "electron";
+import { ChildProcess, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "app",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 type PageAudit = {
   tabId: string;
@@ -25,7 +47,48 @@ type SiteTabRecord = {
 };
 
 const DEFAULT_HEADER_HEIGHT = 86;
-const UI_URL = process.env.REDLOOP_UI_URL || "http://localhost:3000";
+const REPO_ROOT = path.resolve(__dirname, "../..");
+const STATIC_UI_DIR = path.join(REPO_ROOT, "frontend", "out");
+const BACKEND_DIR = path.join(REPO_ROOT, "backend");
+const DEV_UI_URL = (process.env.REDLOOP_UI_URL || "").trim();
+
+const TRACKER_DOMAINS = [
+  "doubleclick.net",
+  "googlesyndication.com",
+  "google-analytics.com",
+  "googletagmanager.com",
+  "googleadservices.com",
+  "connect.facebook.net",
+  "ads-twitter.com",
+  "analytics.twitter.com",
+  "scorecardresearch.com",
+  "hotjar.com",
+  "mixpanel.com",
+  "segment.io",
+  "segment.com",
+  "amplitude.com",
+  "criteo.com",
+  "taboola.com",
+  "outbrain.com",
+  "quantserve.com",
+  "clarity.ms",
+  "bing.com/action",
+];
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+};
 
 let mainWindow: BaseWindow | null = null;
 let shellView: WebContentsView | null = null;
@@ -34,10 +97,101 @@ let activeIsWebTab = false;
 let overlayOpen = false;
 let headerHeight = DEFAULT_HEADER_HEIGHT;
 let captureEnabled = false;
+let blockTrackers = true;
+let blockedTrackerCount = 0;
 let trafficSeq = 1;
+let embeddedBackendProc: ChildProcess | null = null;
 
 const siteTabs = new Map<string, SiteTabRecord>();
 const hookedPartitions = new Set<string>();
+
+function checkBackendAlive(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = http.get("http://127.0.0.1:8080/api/health", (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.setTimeout(750, () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+  });
+}
+
+async function ensureBackendRunning() {
+  if (await checkBackendAlive()) {
+    return;
+  }
+  const venvUvicorn = path.join(REPO_ROOT, ".venv", "bin", "uvicorn");
+  const hasVenvUvicorn = fs.existsSync(venvUvicorn);
+  const cmd = hasVenvUvicorn ? venvUvicorn : "python3";
+  const args = hasVenvUvicorn
+    ? ["main:app", "--host", "127.0.0.1", "--port", "8080"]
+    : ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8080"];
+
+  try {
+    embeddedBackendProc = spawn(cmd, args, {
+      cwd: BACKEND_DIR,
+      env: {
+        ...process.env,
+        PYTHONPATH: BACKEND_DIR,
+        SEARXNG_URL: process.env.SEARXNG_URL || "http://127.0.0.1:8888",
+      },
+      stdio: "ignore",
+    });
+    embeddedBackendProc.on("exit", () => {
+      embeddedBackendProc = null;
+    });
+  } catch {
+    embeddedBackendProc = null;
+  }
+}
+
+function registerAppProtocol() {
+  protocol.handle("app", async (request) => {
+    const u = new URL(request.url);
+    let relPath = decodeURIComponent(u.pathname || "/");
+    if (relPath === "/" || relPath === "") {
+      relPath = "/index.html";
+    }
+    const safeRel = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, "");
+    let targetFile = path.join(STATIC_UI_DIR, safeRel);
+
+    if (!targetFile.startsWith(STATIC_UI_DIR)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (!fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
+      const htmlAlt = `${targetFile}.html`;
+      if (fs.existsSync(htmlAlt)) {
+        targetFile = htmlAlt;
+      } else {
+        targetFile = path.join(STATIC_UI_DIR, "index.html");
+      }
+    }
+
+    const ext = path.extname(targetFile).toLowerCase();
+    const mime = MIME_TYPES[ext] || "application/octet-stream";
+    const bytes = await fs.promises.readFile(targetFile);
+    return new Response(bytes, {
+      status: 200,
+      headers: { "Content-Type": mime },
+    });
+  });
+}
+
+function isTrackerUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    const combined = `${host}${u.pathname.toLowerCase()}`;
+    return TRACKER_DOMAINS.some(
+      (d) => host === d || host.endsWith(`.${d}`) || combined.includes(d),
+    );
+  } catch {
+    return false;
+  }
+}
 
 function sanitizeHeadersForCapture(headers: Record<string, string | string[]>): string {
   const safeKeys = [
@@ -141,16 +295,30 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
 
   const ses = session.fromPartition(partition);
 
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    if (
+      blockTrackers &&
+      details.resourceType !== "mainFrame" &&
+      (details.url.startsWith("http://") || details.url.startsWith("https://")) &&
+      isTrackerUrl(details.url)
+    ) {
+      blockedTrackerCount += 1;
+      if (shellView && !shellView.webContents.isDestroyed()) {
+        shellView.webContents.send("redloop:tracker-count", blockedTrackerCount);
+      }
+      callback({ cancel: true });
+      return;
+    }
+    callback({ cancel: false });
+  });
+
   ses.webRequest.onCompleted((details) => {
     if (!details.url.startsWith("http://") && !details.url.startsWith("https://")) {
       return;
     }
-    // Skip requests aimed at RedLoop's own local UI/backend
     if (
-      details.url.startsWith("http://localhost:3000") ||
-      details.url.startsWith("http://localhost:8080") ||
-      details.url.startsWith("http://127.0.0.1:3000") ||
-      details.url.startsWith("http://127.0.0.1:8080")
+      details.url.startsWith("http://127.0.0.1:8080") ||
+      details.url.startsWith("http://localhost:8080")
     ) {
       return;
     }
@@ -161,7 +329,6 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
       activeTabId ||
       "tab-1";
 
-    // Audit mainFrame response headers for the live omnibox security badge
     if (details.resourceType === "mainFrame" && details.responseHeaders) {
       const audit = auditMainFrameHeaders(
         resolvedTabId,
@@ -171,7 +338,6 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
       shellView?.webContents.send("redloop:page-audit", audit);
     }
 
-    // Stream live HTTP requests into Traffic Analyzer when capture is enabled
     if (captureEnabled && shellView && !shellView.webContents.isDestroyed()) {
       let parsedPath = "/";
       try {
@@ -191,7 +357,7 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
         status: details.statusCode,
         resourceType: details.resourceType,
         role: partition.includes("iso") ? "isolated_session" : "browser_user",
-        actor: partition.includes("iso") ? "sandbox-tab" : "desktop-browser",
+        actor: partition.includes("iso") ? "sandbox-tab" : "redloop-browser",
         note: details.responseHeaders
           ? sanitizeHeadersForCapture(details.responseHeaders)
           : "",
@@ -339,7 +505,7 @@ function createWindow() {
   });
 
   mainWindow.contentView.addChildView(shellView);
-  shellView.webContents.loadURL(UI_URL);
+  shellView.webContents.loadURL(DEV_UI_URL || "app://redloop/");
 
   mainWindow.on("resize", layoutViews);
   mainWindow.on("closed", () => {
@@ -454,13 +620,98 @@ ipcMain.handle("browser:set-capture", (_evt, args: { enabled: boolean }) => {
   return { ok: true, captureEnabled };
 });
 
-app.whenReady().then(() => {
+ipcMain.handle("browser:set-block-trackers", (_evt, args: { enabled: boolean }) => {
+  blockTrackers = Boolean(args.enabled);
+  return { ok: true, blockTrackers };
+});
+
+ipcMain.handle(
+  "browser:set-proxy",
+  async (
+    _evt,
+    args: { mode: "direct" | "tor" | "custom"; customRules?: string },
+  ) => {
+    const partitions = new Set<string>(["persist:redloop-default"]);
+    for (const rec of siteTabs.values()) {
+      partitions.add(rec.partition);
+    }
+    const config =
+      args.mode === "tor"
+        ? {
+            mode: "fixed_servers" as const,
+            proxyRules: "socks5://127.0.0.1:9050",
+            proxyBypassRules: "<local>",
+          }
+        : args.mode === "custom" && args.customRules?.trim()
+        ? {
+            mode: "fixed_servers" as const,
+            proxyRules: args.customRules.trim(),
+            proxyBypassRules: "<local>",
+          }
+        : { mode: "direct" as const };
+
+    await Promise.all(
+      Array.from(partitions).map((p) => session.fromPartition(p).setProxy(config)),
+    );
+    return { ok: true, mode: args.mode };
+  },
+);
+
+ipcMain.handle(
+  "browser:inspect-cookies",
+  async (_evt, args: { tabId: string; url: string }) => {
+    const rec = siteTabs.get(args.tabId);
+    const ses = session.fromPartition(rec?.partition || "persist:redloop-default");
+    const list = await ses.cookies.get({ url: args.url });
+    return {
+      total: list.length,
+      noHttpOnly: list.filter((c) => !c.httpOnly).length,
+      noSecure: list.filter((c) => !c.secure).length,
+      noSameSite: list.filter((c) => !c.sameSite || c.sameSite === "unspecified").length,
+      cookies: list.slice(0, 12).map((c) => ({
+        name: c.name,
+        httpOnly: Boolean(c.httpOnly),
+        secure: Boolean(c.secure),
+        sameSite: String(c.sameSite || "unspecified"),
+      })),
+    };
+  },
+);
+
+ipcMain.handle(
+  "browser:clear-site-data",
+  async (_evt, args: { tabId: string; url: string }) => {
+    const rec = siteTabs.get(args.tabId);
+    const ses = session.fromPartition(rec?.partition || "persist:redloop-default");
+    try {
+      const origin = new URL(args.url).origin;
+      await ses.clearStorageData({ origin });
+    } catch {
+      await ses.clearStorageData();
+    }
+    await ses.clearCache();
+    return { ok: true };
+  },
+);
+
+app.whenReady().then(async () => {
+  if (!DEV_UI_URL) {
+    registerAppProtocol();
+  }
+  await ensureBackendRunning();
   attachSessionHooks("persist:redloop-default");
   createWindow();
 
   app.on("activate", () => {
     if (!mainWindow) createWindow();
   });
+});
+
+app.on("before-quit", () => {
+  if (embeddedBackendProc && !embeddedBackendProc.killed) {
+    embeddedBackendProc.kill("SIGTERM");
+    embeddedBackendProc = null;
+  }
 });
 
 app.on("window-all-closed", () => {

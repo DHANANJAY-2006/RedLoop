@@ -24,7 +24,8 @@
       "output": "../release"
     },
     "files": [
-      "dist/**/*"
+      "dist/**/*",
+      "launch.js"
     ],
     "mac": {
       "category": "public.app-category.developer-tools",

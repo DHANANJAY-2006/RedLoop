@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { getDesktopBridge } from "@/lib/desktopBridge";
+import { DesktopCookieSummary, getDesktopBridge } from "@/lib/desktopBridge";
 import {
   ActivePageAudit,
   CapturedTrafficEvent,
@@ -196,7 +196,13 @@ export function SecBrowserShell() {
   );
   const [captureEnabled, setCaptureEnabled] = useState(false);
   const [capturedTraffic, setCapturedTraffic] = useState<CapturedTrafficEvent[]>([]);
+  const [blockTrackers, setBlockTrackers] = useState(true);
+  const [blockedTrackerCount, setBlockedTrackerCount] = useState(0);
+  const [proxyMode, setProxyMode] = useState<"direct" | "tor" | "custom">("direct");
+  const [proxyMenuOpen, setProxyMenuOpen] = useState(false);
+  const [customProxyInput, setCustomProxyInput] = useState("127.0.0.1:8081");
   const [auditsByTab, setAuditsByTab] = useState<Record<string, ActivePageAudit>>({});
+  const [cookieSummary, setCookieSummary] = useState<DesktopCookieSummary | null>(null);
   const [auditPopoverOpen, setAuditPopoverOpen] = useState(false);
 
   const activeTab = useMemo(
@@ -208,15 +214,20 @@ export function SecBrowserShell() {
 
   useEffect(() => {
     let active = true;
-    fetch(`${API_BASE}/api/health`)
-      .then((r) => {
-        if (active) setKernelOnline(r.ok);
-      })
-      .catch(() => {
-        if (active) setKernelOnline(false);
-      });
+    const pollHealth = () => {
+      fetch(`${API_BASE}/api/health`)
+        .then((r) => {
+          if (active) setKernelOnline(r.ok);
+        })
+        .catch(() => {
+          if (active) setKernelOnline(false);
+        });
+    };
+    pollHealth();
+    const timer = window.setInterval(pollHealth, 3000);
     return () => {
       active = false;
+      window.clearInterval(timer);
     };
   }, []);
 
@@ -256,6 +267,10 @@ export function SecBrowserShell() {
       setCapturedTraffic((prev) => [...prev.slice(-249), ev]);
     });
 
+    const unsubTrackers = bridge.onTrackerCount((cnt) => {
+      setBlockedTrackerCount(cnt);
+    });
+
     const unsubNewTab = bridge.onOpenNewTab((req) => {
       const id = `tab-${nextTabId.current++}`;
       const title = formatTitle("web", null, undefined, req.url);
@@ -281,6 +296,7 @@ export function SecBrowserShell() {
       unsubTab();
       unsubAudit();
       unsubTraffic();
+      unsubTrackers();
       unsubNewTab();
     };
   }, [activeTabId, omniboxFocused]);
@@ -293,13 +309,13 @@ export function SecBrowserShell() {
     bridge.setActiveView({
       tabId: activeTab.id,
       isWebTab: activeTab.view === "web",
-      overlayOpen: toolsDrawerOpen || omniboxFocused || auditPopoverOpen,
+      overlayOpen: toolsDrawerOpen || omniboxFocused || auditPopoverOpen || proxyMenuOpen,
       headerHeight: h,
     });
     if (activeTab.view === "web") {
       updateFindingsContext({ activePage: auditsByTab[activeTab.id] ?? null });
     }
-  }, [activeTab.id, activeTab.view, toolsDrawerOpen, omniboxFocused, auditPopoverOpen, auditsByTab]);
+  }, [activeTab.id, activeTab.view, toolsDrawerOpen, omniboxFocused, auditPopoverOpen, proxyMenuOpen, auditsByTab]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -583,6 +599,37 @@ export function SecBrowserShell() {
     }
   };
 
+  const toggleTrackerShield = async () => {
+    const bridge = getDesktopBridge();
+    const next = !blockTrackers;
+    setBlockTrackers(next);
+    if (bridge) {
+      await bridge.setBlockTrackers(next);
+    }
+  };
+
+  const applyProxyMode = async (mode: "direct" | "tor" | "custom", rules?: string) => {
+    const bridge = getDesktopBridge();
+    setProxyMode(mode);
+    setProxyMenuOpen(false);
+    if (bridge) {
+      await bridge.setProxyMode(mode, rules);
+    }
+  };
+
+  const openAuditPopover = async () => {
+    const next = !auditPopoverOpen;
+    setAuditPopoverOpen(next);
+    setProxyMenuOpen(false);
+    if (next && activeAudit?.url) {
+      const bridge = getDesktopBridge();
+      if (bridge) {
+        const res = await bridge.inspectCookies(activeTab.id, activeAudit.url);
+        setCookieSummary(res);
+      }
+    }
+  };
+
   const sendCapturedTrafficToAnalyzer = () => {
     if (capturedTraffic.length === 0) return;
     const ndjson = capturedTraffic
@@ -811,11 +858,11 @@ export function SecBrowserShell() {
               {activeTab.view === "web" && activeAudit && (
                 <button
                   type="button"
-                  onClick={() => setAuditPopoverOpen((o) => !o)}
+                  onClick={openAuditPopover}
                   className={`px-2 py-0.5 rounded-full border text-[10px] font-mono font-semibold flex-shrink-0 ${
                     GRADE_STYLE[activeAudit.grade]
                   }`}
-                  title="Live HTTP Security Header Grade (click to inspect)"
+                  title="Live HTTP Security & Cookie Audit (click to inspect)"
                 >
                   {activeAudit.grade} · {activeAudit.score}
                 </button>
@@ -908,6 +955,27 @@ export function SecBrowserShell() {
                   </ul>
                 )}
 
+                {cookieSummary && (
+                  <div className="rounded-lg border border-zinc-800/90 bg-zinc-900/60 p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono uppercase text-zinc-400">
+                      <span>Site Cookies ({cookieSummary.total})</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await getDesktopBridge()?.clearSiteData(activeTab.id, activeAudit.url);
+                          setCookieSummary({ total: 0, noHttpOnly: 0, noSecure: 0, noSameSite: 0, cookies: [] });
+                        }}
+                        className="text-red-400 hover:underline"
+                      >
+                        Clear Site Data
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-zinc-300 font-mono">
+                      Missing HttpOnly: {cookieSummary.noHttpOnly} · Missing Secure: {cookieSummary.noSecure} · Missing SameSite: {cookieSummary.noSameSite}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap gap-2 pt-1 border-t border-zinc-800">
                   <button
                     type="button"
@@ -939,10 +1007,87 @@ export function SecBrowserShell() {
             )}
           </div>
 
-          {/* Right: Live Capture + DevTools + Backend Status */}
-          <div className="flex items-center justify-end gap-1.5 flex-shrink-0">
+          {/* Right: Shield + Proxy + Live Capture + DevTools + Engine Status */}
+          <div className="relative flex items-center justify-end gap-1.5 flex-shrink-0">
             {isDesktop && (
               <>
+                <button
+                  type="button"
+                  onClick={toggleTrackerShield}
+                  className={[
+                    "hidden md:inline-flex items-center gap-1 px-2 h-7 rounded-full text-[10px] font-mono border transition-colors",
+                    blockTrackers
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                      : "border-zinc-800 bg-zinc-900/70 text-zinc-500 hover:text-zinc-300",
+                  ].join(" ")}
+                  title="Block third-party ad & telemetry trackers"
+                >
+                  <span>Shield</span>
+                  {blockedTrackerCount > 0 && (
+                    <span className="text-[9px] opacity-80">{blockedTrackerCount}</span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProxyMenuOpen((o) => !o);
+                    setAuditPopoverOpen(false);
+                  }}
+                  className={[
+                    "hidden md:inline-flex items-center px-2 h-7 rounded-full text-[10px] font-mono border transition-colors",
+                    proxyMode !== "direct"
+                      ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+                      : "border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200",
+                  ].join(" ")}
+                  title="Route browser traffic Direct, via Tor (:9050), or custom HTTP proxy (e.g. Burp/ZAP)"
+                >
+                  {proxyMode === "direct" ? "Direct" : proxyMode === "tor" ? "Tor" : "Proxy"}
+                </button>
+
+                {proxyMenuOpen && (
+                  <div className="absolute right-0 top-9 w-64 rounded-2xl border border-zinc-800 bg-zinc-950/95 backdrop-blur-xl shadow-2xl p-3 z-50 space-y-2 text-xs">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                      Network Routing
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => applyProxyMode("direct")}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg ${
+                        proxyMode === "direct" ? "bg-red-500/15 text-red-200" : "hover:bg-white/[0.05] text-zinc-300"
+                      }`}
+                    >
+                      Direct Connection
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyProxyMode("tor")}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg ${
+                        proxyMode === "tor" ? "bg-amber-500/15 text-amber-200" : "hover:bg-white/[0.05] text-zinc-300"
+                      }`}
+                    >
+                      Tor SOCKS5 (127.0.0.1:9050)
+                    </button>
+                    <div className="pt-1 border-t border-zinc-800 space-y-1.5">
+                      <div className="text-[10px] font-mono text-zinc-500">Custom Proxy (Burp / ZAP)</div>
+                      <div className="flex gap-1.5">
+                        <input
+                          value={customProxyInput}
+                          onChange={(e) => setCustomProxyInput(e.target.value)}
+                          className="flex-1 px-2 py-1 rounded border border-zinc-800 bg-zinc-900 text-[11px] font-mono text-zinc-200 focus:outline-none"
+                          placeholder="127.0.0.1:8081"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => applyProxyMode("custom", customProxyInput)}
+                          className="px-2.5 py-1 rounded bg-red-600/30 border border-red-500/40 text-[10px] font-mono text-red-200 hover:bg-red-600/45"
+                        >
+                          Use
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={toggleLiveCapture}
@@ -1075,52 +1220,9 @@ export function SecBrowserShell() {
               )}
 
               {tab.view === "web" && (
-                isDesktop ? (
-                  <div className="py-16 text-center text-xs font-mono text-zinc-500">
-                    Rendering {tab.url ?? "website"} inside RedLoop Chromium...
-                  </div>
-                ) : (
-                  <div className="h-full w-full flex items-center justify-center p-6">
-                    <div className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-950/90 p-6 text-center space-y-4 shadow-2xl">
-                      <div className="text-xs font-mono text-zinc-400 truncate">
-                        {tab.url}
-                      </div>
-                      <p className="text-xs text-zinc-400 leading-relaxed">
-                        Standard browsers block embedding external websites inside `localhost:3000` (`X-Frame-Options` / `CSP`). Open the site in a browser tab below, or run the RedLoop Desktop app (`electron`) for native in-tab rendering.
-                      </p>
-                      <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                        {tab.url && (
-                          <a
-                            href={tab.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-4 py-2 rounded-full bg-red-600 hover:bg-red-500 text-xs font-semibold text-white transition-colors"
-                          >
-                            Open Website →
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openOrSwitchView("shield", { subMode: "url", target: tab.url })
-                          }
-                          className="px-4 py-2 rounded-full border border-zinc-700 hover:border-red-500/50 text-xs text-zinc-200 transition-colors"
-                        >
-                          Probe Headers
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openOrSwitchView("gold", { subMode: "url", target: tab.url })
-                          }
-                          className="px-4 py-2 rounded-full border border-zinc-700 hover:border-red-500/50 text-xs text-zinc-200 transition-colors"
-                        >
-                          Crawl Boundaries
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )
+                <div className="py-16 text-center text-xs font-mono text-zinc-500">
+                  Rendering {tab.url ?? "website"} inside RedLoop Chromium...
+                </div>
               )}
 
               {tab.view === "search" && tab.query && (

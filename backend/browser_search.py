@@ -160,6 +160,60 @@ TECH_KB: list[dict[str, Any]] = [
         "recommendedLabel": "Test in Detection Lab →",
         "tags": ["sigma", "yaml", "siem", "soc", "detection", "splunk", "elastic"],
     },
+    {
+        "title": "Cross-Site Request Forgery (CSRF · CWE-352)",
+        "breadcrumb": "owasp.org › attacks › csrf",
+        "category": "Web Security",
+        "summary": "Tricks an authenticated browser into issuing unwanted state-changing requests. Prevent with SameSite=Lax/Strict cookies and anti-CSRF tokens.",
+        "recommendedView": "gold",
+        "recommendedLabel": "Inspect in Traffic Analyzer →",
+        "tags": ["csrf", "xsrf", "samesite", "cookie", "cwe-352", "session"],
+    },
+    {
+        "title": "JSON Web Token (JWT) Security (CWE-347)",
+        "breadcrumb": "owasp.org › api-security › jwt",
+        "category": "Auth & Cryptography",
+        "summary": "Weak secrets, alg=none acceptance, or missing signature verification allow attackers to forge tokens. Always verify signatures and enforce allowed algorithms.",
+        "recommendedView": "shield",
+        "recommendedLabel": "Audit in AppSec Scanner →",
+        "tags": ["jwt", "json web token", "bearer", "oauth", "oidc", "cwe-347", "auth"],
+    },
+    {
+        "title": "OS Command Injection (CWE-78)",
+        "breadcrumb": "owasp.org › attacks › command-injection",
+        "category": "Code Security",
+        "summary": "Passing unsanitized user input to shell interpreters (exec, system, shell=True). Mitigate by using parameterized subprocess argument arrays without a shell.",
+        "recommendedView": "shield",
+        "recommendedLabel": "Scan Code in AppSec Scanner →",
+        "tags": ["command injection", "rce", "shell", "subprocess", "eval", "cwe-78"],
+    },
+    {
+        "title": "Path Traversal / Directory Traversal (CWE-22)",
+        "breadcrumb": "owasp.org › attacks › path-traversal",
+        "category": "Server Security",
+        "summary": "Using ../ sequences to read arbitrary files outside the web root. Prevent by canonicalizing paths and checking they remain inside the allowed base directory.",
+        "recommendedView": "arena",
+        "recommendedLabel": "Simulate in Detection Lab →",
+        "tags": ["path traversal", "lfi", "directory traversal", "etc/passwd", "cwe-22"],
+    },
+    {
+        "title": "CORS Misconfiguration (CWE-942)",
+        "breadcrumb": "portswigger.net › web-security › cors",
+        "category": "Browser Security",
+        "summary": "Reflecting arbitrary Origin headers alongside Access-Control-Allow-Credentials: true allows malicious sites to read authenticated API responses.",
+        "recommendedView": "shield",
+        "recommendedLabel": "Probe Headers in AppSec Scanner →",
+        "tags": ["cors", "access-control-allow-origin", "origin", "credentials", "cwe-942"],
+    },
+    {
+        "title": "HTTP Security Headers (HSTS, CSP, X-Frame-Options)",
+        "breadcrumb": "owasp.org › secure-headers",
+        "category": "Browser Defense",
+        "summary": "Strict-Transport-Security enforces HTTPS, Content-Security-Policy restricts scripts/frames, and X-Content-Type-Options prevents MIME sniffing.",
+        "recommendedView": "shield",
+        "recommendedLabel": "Probe Site in AppSec Scanner →",
+        "tags": ["hsts", "csp", "headers", "x-frame-options", "clickjacking", "tls", "https"],
+    },
 ]
 
 
@@ -242,7 +296,7 @@ def _pick_best_official_url(urls: list[str]) -> str | None:
 async def _search_searxng(client: httpx.AsyncClient, query: str, seen_urls: set[str]) -> list[dict[str, Any]]:
     """Query local Docker SearXNG instance if available."""
     base = (os.environ.get("SEARXNG_URL") or "").strip().rstrip("/")
-    candidates = [base] if base else ["http://searxng:8080", "http://localhost:8888"]
+    candidates = [base] if base else ["http://searxng:8080", "http://127.0.0.1:8888"]
     for url_base in candidates:
         try:
             r = await client.get(

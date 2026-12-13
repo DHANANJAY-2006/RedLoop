@@ -20,6 +20,14 @@ export type DesktopTrafficEvent = CapturedTrafficEvent & {
   tabId: string;
 };
 
+export type DesktopCookieSummary = {
+  total: number;
+  noHttpOnly: number;
+  noSecure: number;
+  noSameSite: number;
+  cookies: { name: string; httpOnly: boolean; secure: boolean; sameSite: string }[];
+};
+
 export type DesktopBridge = {
   isDesktop: boolean;
   navigateTab: (tabId: string, url: string, isolated?: boolean) => Promise<{ ok: boolean; error?: string }>;
@@ -35,10 +43,18 @@ export type DesktopBridge = {
   reload: (tabId: string) => Promise<{ ok: boolean }>;
   toggleDevTools: (tabId: string) => Promise<{ ok: boolean }>;
   setCaptureEnabled: (enabled: boolean) => Promise<{ ok: boolean; captureEnabled: boolean }>;
+  setBlockTrackers: (enabled: boolean) => Promise<{ ok: boolean; blockTrackers: boolean }>;
+  setProxyMode: (
+    mode: "direct" | "tor" | "custom",
+    customRules?: string,
+  ) => Promise<{ ok: boolean; mode: string }>;
+  inspectCookies: (tabId: string, url: string) => Promise<DesktopCookieSummary>;
+  clearSiteData: (tabId: string, url: string) => Promise<{ ok: boolean }>;
   onTabState: (cb: (ev: DesktopTabStateEvent) => void) => () => void;
   onPageAudit: (cb: (ev: DesktopPageAuditEvent) => void) => () => void;
   onTrafficEvent: (cb: (ev: DesktopTrafficEvent) => void) => () => void;
   onOpenNewTab: (cb: (ev: { url: string; isolated?: boolean }) => void) => () => void;
+  onTrackerCount: (cb: (count: number) => void) => () => void;
 };
 
 export function getDesktopBridge(): DesktopBridge | null {

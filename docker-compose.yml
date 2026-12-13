@@ -7,7 +7,7 @@ services:
     volumes:
       - ./searxng:/etc/searxng:rw
     environment:
-      - SEARXNG_BASE_URL=http://localhost:8888/
+      - SEARXNG_BASE_URL=http://127.0.0.1:8888/
     restart: unless-stopped
 
   backend:
@@ -24,17 +24,4 @@ services:
       - SEARXNG_URL=http://searxng:8080
     depends_on:
       - searxng
-    restart: unless-stopped
-
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    container_name: redloop-frontend
-    ports:
-      - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8080
-    depends_on:
-      - backend
     restart: unless-stopped
