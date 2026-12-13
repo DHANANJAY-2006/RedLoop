@@ -48,7 +48,9 @@ type SiteTabRecord = {
 
 const DEFAULT_HEADER_HEIGHT = 86;
 const REPO_ROOT = path.resolve(__dirname, "../..");
-const STATIC_UI_DIR = path.join(REPO_ROOT, "frontend", "out");
+const STATIC_UI_DIR = app.isPackaged
+  ? path.join(process.resourcesPath, "ui")
+  : path.join(REPO_ROOT, "frontend", "out");
 const BACKEND_DIR = path.join(REPO_ROOT, "backend");
 const DEV_UI_URL = (process.env.REDLOOP_UI_URL || "").trim();
 
@@ -123,9 +125,37 @@ async function ensureBackendRunning() {
   if (await checkBackendAlive()) {
     return;
   }
-  const venvUvicorn = path.join(REPO_ROOT, ".venv", "bin", "uvicorn");
+
+  const binName = process.platform === "win32" ? "redloop-engine.exe" : "redloop-engine";
+  const packagedBin = path.join(process.resourcesPath, "engine", "redloop-engine", binName);
+
+  if (app.isPackaged && fs.existsSync(packagedBin)) {
+    try {
+      embeddedBackendProc = spawn(packagedBin, [], {
+        cwd: path.dirname(packagedBin),
+        env: { ...process.env },
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      embeddedBackendProc.on("exit", () => {
+        embeddedBackendProc = null;
+      });
+    } catch {
+      embeddedBackendProc = null;
+    }
+    return;
+  }
+
+  const venvUvicorn =
+    process.platform === "win32"
+      ? path.join(REPO_ROOT, ".venv", "Scripts", "uvicorn.exe")
+      : path.join(REPO_ROOT, ".venv", "bin", "uvicorn");
   const hasVenvUvicorn = fs.existsSync(venvUvicorn);
-  const cmd = hasVenvUvicorn ? venvUvicorn : "python3";
+  const cmd = hasVenvUvicorn
+    ? venvUvicorn
+    : process.platform === "win32"
+    ? "python"
+    : "python3";
   const args = hasVenvUvicorn
     ? ["main:app", "--host", "127.0.0.1", "--port", "8080"]
     : ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8080"];
@@ -138,6 +168,7 @@ async function ensureBackendRunning() {
         PYTHONPATH: BACKEND_DIR,
       },
       stdio: "ignore",
+      windowsHide: true,
     });
     embeddedBackendProc.on("exit", () => {
       embeddedBackendProc = null;

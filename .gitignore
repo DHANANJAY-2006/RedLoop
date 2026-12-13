@@ -23,9 +23,11 @@ node_modules/
 .turbo/
 dist/
 dist-electron/
+engine-dist/
 out/
 release/
-build/
+/build/
+!electron/build/
 *.dmg
 *.exe
 *.AppImage

@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+import tempfile
 
 from flask import Flask, Response, g, request
 
@@ -28,7 +29,7 @@ def _resolve_target_root() -> Path:
         probe_file.unlink()
         return base
     except OSError:
-        tmp_root = Path("/tmp/redloop_target")
+        tmp_root = Path(tempfile.gettempdir()) / "redloop_target"
         tmp_root.mkdir(parents=True, exist_ok=True)
         return tmp_root
 

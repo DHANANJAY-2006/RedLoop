@@ -1,59 +1,73 @@
-# RedLoop
+# RedLoop Browser
 
-**Cybersecurity-Native Desktop Browser & Defense Suite.**
+**A Chromium-powered desktop web browser built for cybersecurity engineers, pentesters, and defenders.**
 
-RedLoop is a standalone **Chromium-powered desktop browser** built with **Electron (`BaseWindow` + `WebContentsView`)**, **TypeScript + Next.js static UI (`app://redloop/`)**, and an embedded **Python 3.12 + FastAPI** security & search engine — **zero Docker, zero API keys, and zero credit limits required.**
-
----
-
-## Architecture
-
-- **Desktop Browser Engine (`electron/`, TypeScript):** Uses Electron `BaseWindow` + `WebContentsView` to render live websites natively inside RedLoop tabs, serves the UI directly from disk via `app://redloop/`, and automatically manages the local Python engine on startup/quit.
-- **Browser UI & Workspaces (`frontend/`, TypeScript + React 19):** Compiled to static assets (`frontend/out/`) with lazy-loaded workspace engines (`next/dynamic`).
-- **Security & Search Engine (`backend/`, Python 3.12 + FastAPI):** Powers unlimited zero-key web search, scanning, forensics, traffic boundary modeling, and Security Copilot.
+Browse the live web normally while inspecting security headers, blocking trackers, routing traffic through Tor or an intercepting proxy, capturing live HTTP flows, scanning code/URLs, investigating PCAPs & logs, and querying a cross-module Security Copilot — all in **one standalone desktop app** for **macOS** and **Windows**.
 
 ---
 
-## Browser-Native Cybersecurity Features
+## Download & Install (macOS & Windows)
 
-1. **Real Chromium Multi-Tab Engine (`BaseWindow` + `WebContentsView`):** Opens websites natively inside RedLoop tabs alongside security workspaces, with Back/Forward/Reload and Chromium DevTools (`</>`).
-2. **Unlimited Zero-Key Web & Cyber Search (`/api/search`):**
-   - Direct URLs / bare domains (`amazon.in`, `owasp.org`) open directly in the browser tab.
-   - General web search combines direct public web results, Wikipedia, Wikidata official websites, Stack Overflow, Hacker News, and GitHub — **100% free, zero Docker, zero API keys.**
-   - Threat Intel lookups: IPv4 (`1.1.1.1`) → **Shodan InternetDB**, CVE/GHSA → **OSV.dev**, MD5/SHA-256 → **MalwareBazaar**, `owner/repo` → **GitHub**.
-3. **Tracker & Telemetry Shield (`Shield`):** Blocks third-party ad/tracker/analytics requests at the Chromium `session.webRequest` layer with a live blocked counter.
-4. **One-Click Proxy & Tor Routing (`Direct` / `Tor :9050` / `Custom Proxy`):** Route browser traffic directly, through Tor SOCKS5 (`127.0.0.1:9050`), or through a custom intercepting proxy like Burp/ZAP (`127.0.0.1:8081`).
-5. **Live HTTP Traffic Capture (`REC`) → Traffic Analyzer:** Captures live HTTP requests/headers (sensitive tokens/cookies redacted) and pipes them straight into **Traffic Analyzer** with one click.
-6. **Live Page Header & Cookie Audit (`A`–`F`):** Inspects response headers (`HSTS`, `CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, CORS, `Server` banner) and cookie flags (`HttpOnly`, `Secure`, `SameSite`) with 1-click **Clear Site Data**.
-7. **Isolated Ephemeral Sandbox Tabs (`+ ISO`):** Launches an in-memory Chromium session partition with zero shared cookies, localStorage, or cache.
+Download the latest standalone installer from **[GitHub Releases](https://github.com/DHANANJAY-2006/RedLoop/releases)**:
+
+- **macOS (Apple Silicon):** `RedLoop-1.0.0-mac-arm64.dmg` — drag **RedLoop** to **Applications** and open.
+- **Windows (64-bit):** `RedLoop-Setup-1.0.0-win-x64.exe` — run the installer and launch **RedLoop**.
+
+> **Zero dependencies required:** Python, Node.js, Docker, and API keys are **not** needed. RedLoop bundles Chromium, the UI, and its security & search engine inside the app.
 
 ---
 
-## Focused Workspaces (`5` Modules)
+## Browser Features
 
-1. **Detection Lab:** Autonomous purple-team attack & Sigma YAML detection simulator against a sandboxed Flask target.
-2. **AppSec Scanner:** Multi-file SAST code audit, OSV.dev dependency CVEs, HTTP/TLS live probe, GitHub CI posture audit, and SARIF/CycloneDX/OpenVEX exports.
-3. **Forensics Lab:** LOG/JSON/CSV/REG/XML/EVTX/PCAP/PCAPNG parser with SHA-256 chain of custody, 21 MITRE ATT&CK rules, anomaly radar, Shodan/MalwareBazaar IOCs, and evidence Q&A.
-4. **Traffic Analyzer:** Live browser traffic capture, URL crawler, secret sanitizer, workflow reconstruction, Role × Resource permission matrix, and trust-boundary scorecard.
-5. **Security Copilot:** Cross-module assistant reading findings from all active workspaces + live browser audits and explaining fixes in plain English.
+- **Real Chromium Multi-Tab Engine (`BaseWindow` + `WebContentsView`):** Renders websites natively inside tabs with Back/Forward/Reload and built-in Chromium DevTools (`</>`).
+- **Zero-Key Unlimited Web & Cyber Search:**
+  - Enter any URL or domain (`example.com`, `owasp.org`) to open it directly in your tab.
+  - Search the web freely with direct results, Wikipedia, official site cards, Stack Overflow, Hacker News, and GitHub.
+  - Instant threat intel right from the address bar:
+    - **IPv4 (`1.1.1.1`)** → Live Shodan InternetDB ports, hostnames & CVEs
+    - **CVE / GHSA / OSV ID** → Live OSV.dev vulnerability advisory
+    - **MD5 / SHA-256 Hash** → Live Abuse.ch MalwareBazaar check
+    - **`owner/repo`** → GitHub metadata + 1-click CI/Dependency audit
+- **Tracker & Telemetry Shield (`Shield`):** Blocks third-party trackers and analytics requests at the network layer with a live blocked counter.
+- **One-Click Proxy & Tor Routing (`Direct` / `Tor :9050` / `Custom Proxy`):** Route browser traffic directly, via Tor SOCKS5 (`127.0.0.1:9050`), or through Burp Suite / OWASP ZAP (`127.0.0.1:8081`).
+- **Live HTTP Header & Cookie Audit (`A`–`F`):** Click the grade badge in the address bar to inspect `HSTS`, `CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, CORS, `Server` banner leakage, cookie flags (`HttpOnly`, `Secure`, `SameSite`), and clear site data in one click.
+- **Live HTTP Traffic Capture (`REC`) → Traffic Analyzer:** Capture real HTTP requests/headers (sensitive tokens & cookies automatically redacted) while browsing and send them straight to Traffic Analyzer.
+- **Isolated Sandbox Tabs (`+ ISO`):** Open ephemeral in-memory browser sessions with zero shared cookies, localStorage, or cache.
 
 ---
 
-## Usage & Packaging
+## Integrated Security Workspaces (`5` Lazy-Loaded Modules)
 
-- **Open RedLoop (macOS):** Click **RedLoop** in **Applications** or your **Dock** (`/Applications/RedLoop.app`).
-- **Close RedLoop:** Press **`Cmd + Q`**. The embedded Python engine stops automatically.
-- **Reinstall Mac App Shortcut (if moved):**
-  ```bash
-  bash scripts/install-mac-launcher.sh
-  ```
-- **Build Installers for GitHub Releases (`.dmg` / `.exe`):**
-  ```bash
-  cd electron && npm run dist:mac
-  ```
+1. **Detection Lab:** Autonomous purple-team attack simulator & Sigma YAML rule verifier tested against 200 benign traffic records.
+2. **AppSec Scanner:** Multi-file SAST code audit, OSV.dev dependency CVE scanner, live HTTP/TLS probe, GitHub Actions CI posture audit, and SARIF 2.1.0 / CycloneDX 1.5 / OpenVEX exports.
+3. **Forensics Lab:** Ingests `.log`, `.json`, `.jsonl`, `.csv`, `.reg`, `.xml`/EVTX, `.pcap`, and `.pcapng` files with SHA-256 chain of custody, 21 MITRE ATT&CK rules, anomaly scoring, and Threat IOC enrichment.
+4. **Traffic Analyzer:** Models live captured browser traffic, URL crawls, or HAR/Nginx logs into stateful workflows, Role × Resource permission matrices, and a 5-point trust-boundary scorecard.
+5. **Security Copilot:** Cross-module assistant that reads findings from every active workspace and the live browser header audit to prioritize risks and explain fixes in plain English.
+
+---
+
+## Building from Source (Developers)
+
+### Prerequisites
+- **Node.js 20+** and **Python 3.12+**
+
+```bash
+# 1. Setup local Python engine
+python3.12 -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt
+
+# 2. Build static browser UI
+cd frontend && npm install && npm run build && cd ..
+
+# 3. Launch RedLoop Desktop
+cd electron && npm install && npm start
+```
+
+### Packaging Installers (`.dmg` / `.exe`)
+Automated builds for macOS and Windows run via [`.github/workflows/release.yml`](.github/workflows/release.yml) whenever a version tag (`v1.0.0`) is pushed or triggered from **GitHub Actions → Run workflow**.
 
 ---
 
 ## Author & Disclaimer
 
-Created by [@DHANANJAY-2006](https://github.com/DHANANJAY-2006). Detection Lab targets and corpora are synthetic/sandboxed; live scanning, traffic capture, and URL inspection tools are built strictly for authorized defensive security testing and educational use.
+Created by [@DHANANJAY-2006](https://github.com/DHANANJAY-2006). Detection Lab targets and corpora are synthetic/sandboxed; live scanning, traffic capture, and URL inspection features are built strictly for authorized defensive security testing and educational use.

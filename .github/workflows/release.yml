@@ -1,0 +1,177 @@
+name: Build & Release RedLoop Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build static frontend UI
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Bundle Python security & search engine
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pyinstaller
+          pyinstaller --noconfirm --clean --onedir \
+            --name redloop-engine \
+            --paths "$PWD/backend" \
+            --distpath "$PWD/electron/engine-dist" \
+            --add-data "$PWD/backend/corpus:corpus" \
+            --add-data "$PWD/backend/replays:replays" \
+            --hidden-import uvicorn.logging \
+            --hidden-import uvicorn.loops.auto \
+            --hidden-import uvicorn.protocols.http.auto \
+            --hidden-import uvicorn.protocols.websockets.auto \
+            --hidden-import uvicorn.lifespan.on \
+            --hidden-import sse_starlette.sse \
+            --hidden-import main \
+            --hidden-import browser_search \
+            --hidden-import copilot \
+            --hidden-import forensics \
+            --hidden-import gold \
+            --hidden-import orchestrator \
+            --hidden-import shield \
+            --hidden-import target \
+            --hidden-import verifier \
+            --hidden-import safety \
+            --hidden-import events \
+            --hidden-import logs \
+            --hidden-import agents \
+            --hidden-import agents.red \
+            --hidden-import agents.blue \
+            --hidden-import agents.explainer \
+            --hidden-import techniques \
+            --hidden-import techniques.sqli \
+            --hidden-import techniques.path_traversal \
+            --hidden-import techniques.brute_force \
+            "$PWD/backend/run_engine.py"
+
+      - name: Build macOS .dmg installer
+        working-directory: electron
+        run: |
+          npm ci
+          npm run dist:mac
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: redloop-mac
+          path: release/*.dmg
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build static frontend UI
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Bundle Python security & search engine (.exe)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pyinstaller
+          pyinstaller --noconfirm --clean --onedir `
+            --name redloop-engine `
+            --paths "$PWD\backend" `
+            --distpath "$PWD\electron\engine-dist" `
+            --add-data "$PWD\backend\corpus;corpus" `
+            --add-data "$PWD\backend\replays;replays" `
+            --hidden-import uvicorn.logging `
+            --hidden-import uvicorn.loops.auto `
+            --hidden-import uvicorn.protocols.http.auto `
+            --hidden-import uvicorn.protocols.websockets.auto `
+            --hidden-import uvicorn.lifespan.on `
+            --hidden-import sse_starlette.sse `
+            --hidden-import main `
+            --hidden-import browser_search `
+            --hidden-import copilot `
+            --hidden-import forensics `
+            --hidden-import gold `
+            --hidden-import orchestrator `
+            --hidden-import shield `
+            --hidden-import target `
+            --hidden-import verifier `
+            --hidden-import safety `
+            --hidden-import events `
+            --hidden-import logs `
+            --hidden-import agents `
+            --hidden-import agents.red `
+            --hidden-import agents.blue `
+            --hidden-import agents.explainer `
+            --hidden-import techniques `
+            --hidden-import techniques.sqli `
+            --hidden-import techniques.path_traversal `
+            --hidden-import techniques.brute_force `
+            "$PWD\backend\run_engine.py"
+
+      - name: Build Windows .exe installer
+        working-directory: electron
+        run: |
+          npm ci
+          npm run dist:win
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: redloop-windows
+          path: release/*.exe
+
+  publish-release:
+    needs: [build-mac, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0' }}
+          name: RedLoop Browser ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0' }}
+          generate_release_notes: true
+          files: |
+            artifacts/redloop-mac/*.dmg
+            artifacts/redloop-windows/*.exe
