@@ -94,5 +94,6 @@ iconutil -c icns "$ICONSET" -o "$APP_PATH/Contents/Resources/RedLoop.icns"
 rm -rf "$ICON_TMP"
 
 codesign --force --deep --sign - "$APP_PATH" >/dev/null 2>&1 || true
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_PATH" >/dev/null 2>&1 || true
 touch "$APP_PATH"
 echo "Installed $APP_PATH successfully!"
