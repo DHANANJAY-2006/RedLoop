@@ -171,6 +171,22 @@ jobs:
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0' }}
           name: RedLoop Browser ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0' }}
+          body: |
+            ## Install RedLoop Browser (No Python, Node, or Docker Required)
+
+            ### macOS (Apple Silicon)
+            1. Download **`RedLoop-1.0.0-mac-arm64.dmg`** (~118 MB).
+            2. Open the `.dmg` and drag **RedLoop** into **Applications**.
+            3. If macOS Gatekeeper warns about an unidentified developer on first open, run once in Terminal:
+               ```bash
+               xattr -cr /Applications/RedLoop.app
+               ```
+               Then open **RedLoop** normally.
+
+            ### Windows (64-bit)
+            1. Download **`RedLoop-Setup-1.0.0-win-x64.exe`** (~98 MB — verify the file size is not `0 KB`).
+            2. Double-click the installer directly (do **not** run any `python` or `pip` commands).
+            3. If Windows SmartScreen appears, click **More info → Run anyway**.
           generate_release_notes: true
           files: |
             artifacts/redloop-mac/*.dmg

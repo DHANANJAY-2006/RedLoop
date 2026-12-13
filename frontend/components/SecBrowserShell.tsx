@@ -2,7 +2,12 @@
 
 import dynamic from "next/dynamic";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { DesktopCookieSummary, getDesktopBridge } from "@/lib/desktopBridge";
+import {
+  DesktopCookieSummary,
+  DesktopDownloadEvent,
+  DesktopShieldSettings,
+  getDesktopBridge,
+} from "@/lib/desktopBridge";
 import {
   ActivePageAudit,
   CapturedTrafficEvent,
@@ -10,6 +15,51 @@ import {
 } from "@/lib/findingsStore";
 import { API_BASE } from "@/lib/useCampaign";
 import { AppView, HomeShowcase, SHOWCASE_MODULES } from "./HomeShowcase";
+
+type BookmarkItem = {
+  id: string;
+  title: string;
+  url: string;
+};
+
+const BOOKMARKS_KEY = "redloop.bookmarks.v1";
+
+function decodeOmniboxQuick(raw: string): { kind: string; preview: string } | null {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("b64:")) {
+    const val = trimmed.slice(4).trim();
+    if (!val) return null;
+    try {
+      const normalized = val.replace(/-/g, "+").replace(/_/g, "/");
+      const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+      const decoded = atob(padded);
+      return { kind: "Base64 Decoded", preview: decoded.slice(0, 260) };
+    } catch {
+      return { kind: "Base64", preview: "Invalid Base64 input" };
+    }
+  }
+  if (lower.startsWith("jwt:") || /^eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(trimmed)) {
+    const token = lower.startsWith("jwt:") ? trimmed.slice(4).trim() : trimmed;
+    const parts = token.split(".");
+    if (parts.length < 2) return null;
+    try {
+      const dec = (seg: string) => {
+        const b = seg.replace(/-/g, "+").replace(/_/g, "/");
+        return atob(b + "=".repeat((4 - (b.length % 4)) % 4));
+      };
+      const hdr = JSON.parse(dec(parts[0]));
+      const pay = JSON.parse(dec(parts[1]));
+      return {
+        kind: "JWT Claims",
+        preview: `alg=${hdr.alg ?? "?"} · sub=${pay.sub ?? "—"} · exp=${pay.exp ?? "—"} · ${JSON.stringify(pay).slice(0, 180)}`,
+      };
+    } catch {
+      return { kind: "JWT", preview: "Unable to parse JWT segments" };
+    }
+  }
+  return null;
+}
 
 const ToolLoadingFallback = () => (
   <div className="max-w-4xl mx-auto py-12 space-y-3">
@@ -196,14 +246,32 @@ export function SecBrowserShell() {
   );
   const [captureEnabled, setCaptureEnabled] = useState(false);
   const [capturedTraffic, setCapturedTraffic] = useState<CapturedTrafficEvent[]>([]);
-  const [blockTrackers, setBlockTrackers] = useState(true);
+  const [shieldSettings, setShieldSettings] = useState<DesktopShieldSettings>({
+    blockTrackers: true,
+    httpsOnly: true,
+    stripReferer: true,
+    uaProfile: "default",
+  });
+  const [shieldMenuOpen, setShieldMenuOpen] = useState(false);
   const [blockedTrackerCount, setBlockedTrackerCount] = useState(0);
+  const [blockedPermissionCount, setBlockedPermissionCount] = useState(0);
   const [proxyMode, setProxyMode] = useState<"direct" | "tor" | "custom">("direct");
   const [proxyMenuOpen, setProxyMenuOpen] = useState(false);
   const [customProxyInput, setCustomProxyInput] = useState("127.0.0.1:8081");
   const [auditsByTab, setAuditsByTab] = useState<Record<string, ActivePageAudit>>({});
   const [cookieSummary, setCookieSummary] = useState<DesktopCookieSummary | null>(null);
   const [auditPopoverOpen, setAuditPopoverOpen] = useState(false);
+  const [latestDownload, setLatestDownload] = useState<DesktopDownloadEvent | null>(null);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = window.localStorage.getItem(BOOKMARKS_KEY);
+      return raw ? (JSON.parse(raw) as BookmarkItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [bookmarksBarVisible, setBookmarksBarVisible] = useState(true);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
@@ -231,7 +299,14 @@ export function SecBrowserShell() {
     };
   }, []);
 
-  // Wire Electron Desktop events (navigation updates, live header audits, live traffic capture)
+  const activeTabIdRef = useRef(activeTabId);
+  const omniboxFocusedRef = useRef(omniboxFocused);
+  useEffect(() => {
+    activeTabIdRef.current = activeTabId;
+    omniboxFocusedRef.current = omniboxFocused;
+  }, [activeTabId, omniboxFocused]);
+
+  // Wire Electron Desktop events once (navigation updates, live header audits, live traffic capture)
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge) return;
@@ -251,14 +326,14 @@ export function SecBrowserShell() {
             : t,
         ),
       );
-      if (ev.tabId === activeTabId && ev.url && !omniboxFocused) {
+      if (ev.tabId === activeTabIdRef.current && ev.url && !omniboxFocusedRef.current) {
         setOmniboxText(ev.url);
       }
     });
 
     const unsubAudit = bridge.onPageAudit((ev) => {
       setAuditsByTab((prev) => ({ ...prev, [ev.tabId]: ev }));
-      if (ev.tabId === activeTabId) {
+      if (ev.tabId === activeTabIdRef.current) {
         updateFindingsContext({ activePage: ev });
       }
     });
@@ -269,6 +344,14 @@ export function SecBrowserShell() {
 
     const unsubTrackers = bridge.onTrackerCount((cnt) => {
       setBlockedTrackerCount(cnt);
+    });
+
+    const unsubPerms = bridge.onBlockedPermission((info) => {
+      setBlockedPermissionCount(info.count);
+    });
+
+    const unsubDownload = bridge.onDownloadEvent((ev) => {
+      setLatestDownload(ev);
     });
 
     const unsubNewTab = bridge.onOpenNewTab((req) => {
@@ -297,9 +380,11 @@ export function SecBrowserShell() {
       unsubAudit();
       unsubTraffic();
       unsubTrackers();
+      unsubPerms();
+      unsubDownload();
       unsubNewTab();
     };
-  }, [activeTabId, omniboxFocused]);
+  }, []);
 
   // Keep Electron WebContentsView visibility & bounds synced with active tab and overlays
   useEffect(() => {
@@ -309,31 +394,31 @@ export function SecBrowserShell() {
     bridge.setActiveView({
       tabId: activeTab.id,
       isWebTab: activeTab.view === "web",
-      overlayOpen: toolsDrawerOpen || omniboxFocused || auditPopoverOpen || proxyMenuOpen,
+      overlayOpen:
+        toolsDrawerOpen ||
+        omniboxFocused ||
+        auditPopoverOpen ||
+        proxyMenuOpen ||
+        shieldMenuOpen,
       headerHeight: h,
     });
     if (activeTab.view === "web") {
       updateFindingsContext({ activePage: auditsByTab[activeTab.id] ?? null });
     }
-  }, [activeTab.id, activeTab.view, toolsDrawerOpen, omniboxFocused, auditPopoverOpen, proxyMenuOpen, auditsByTab]);
+  }, [
+    activeTab.id,
+    activeTab.view,
+    toolsDrawerOpen,
+    omniboxFocused,
+    auditPopoverOpen,
+    proxyMenuOpen,
+    shieldMenuOpen,
+    bookmarks.length,
+    bookmarksBarVisible,
+    auditsByTab,
+  ]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        omniboxRef.current?.focus();
-        omniboxRef.current?.select();
-        return;
-      }
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
-        e.preventDefault();
-        omniboxRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  // Keyboard shortcuts wired after tab handlers below
 
   const navigateTab = useCallback(
     (
@@ -599,14 +684,113 @@ export function SecBrowserShell() {
     }
   };
 
-  const toggleTrackerShield = async () => {
+  const shortcutsRef = useRef<{
+    addNewTab: (iso?: boolean) => void;
+    closeActive: () => void;
+    reloadActive: () => void;
+    switchIdx: (idx: number) => void;
+  } | null>(null);
+
+  useEffect(() => {
+    shortcutsRef.current = {
+      addNewTab: (iso = false) => addNewTab(iso),
+      closeActive: () => closeTab(activeTab.id),
+      reloadActive: () => reloadActiveTab(),
+      switchIdx: (idx: number) => {
+        const target = tabs[idx];
+        if (target) switchToTab(target);
+      },
+    };
+  });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && (key === "k" || key === "l")) {
+        e.preventDefault();
+        omniboxRef.current?.focus();
+        omniboxRef.current?.select();
+        return;
+      }
+      if (mod && key === "t") {
+        e.preventDefault();
+        shortcutsRef.current?.addNewTab(false);
+        return;
+      }
+      if (mod && e.shiftKey && key === "n") {
+        e.preventDefault();
+        shortcutsRef.current?.addNewTab(true);
+        return;
+      }
+      if (mod && key === "w") {
+        e.preventDefault();
+        shortcutsRef.current?.closeActive();
+        return;
+      }
+      if (mod && key === "r") {
+        e.preventDefault();
+        shortcutsRef.current?.reloadActive();
+        return;
+      }
+      if (mod && e.shiftKey && key === "b") {
+        e.preventDefault();
+        setBookmarksBarVisible((v) => !v);
+        return;
+      }
+      if (mod && /^[1-8]$/.test(key)) {
+        e.preventDefault();
+        shortcutsRef.current?.switchIdx(Number(key) - 1);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
+        e.preventDefault();
+        omniboxRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const toggleShieldSetting = async (patch: Partial<DesktopShieldSettings>) => {
+    const next = { ...shieldSettings, ...patch };
+    setShieldSettings(next);
     const bridge = getDesktopBridge();
-    const next = !blockTrackers;
-    setBlockTrackers(next);
     if (bridge) {
-      await bridge.setBlockTrackers(next);
+      await bridge.setShieldSettings(next);
     }
   };
+
+  const currentBookmarkUrl = activeTab.view === "web" ? activeTab.url ?? "" : activeUri;
+  const isBookmarked = Boolean(
+    currentBookmarkUrl && bookmarks.some((b) => b.url === currentBookmarkUrl),
+  );
+
+  const toggleBookmark = () => {
+    if (!currentBookmarkUrl) return;
+    setBookmarks((prev) => {
+      const exists = prev.some((b) => b.url === currentBookmarkUrl);
+      const next = exists
+        ? prev.filter((b) => b.url !== currentBookmarkUrl)
+        : [
+            ...prev,
+            {
+              id: `bm-${Date.now()}`,
+              title: activeTab.title || currentBookmarkUrl,
+              url: currentBookmarkUrl,
+            },
+          ];
+      try {
+        window.localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(next));
+      } catch {
+        /* ignore quota */
+      }
+      return next;
+    });
+  };
+
+  const quickDecode = useMemo(() => decodeOmniboxQuick(omniboxText), [omniboxText]);
 
   const applyProxyMode = async (mode: "direct" | "tor" | "custom", rules?: string) => {
     const bridge = getDesktopBridge();
@@ -621,10 +805,12 @@ export function SecBrowserShell() {
     const next = !auditPopoverOpen;
     setAuditPopoverOpen(next);
     setProxyMenuOpen(false);
-    if (next && activeAudit?.url) {
+    setShieldMenuOpen(false);
+    const urlToInspect = activeAudit?.url || activeTab.url;
+    if (next && urlToInspect) {
       const bridge = getDesktopBridge();
       if (bridge) {
-        const res = await bridge.inspectCookies(activeTab.id, activeAudit.url);
+        const res = await bridge.inspectCookies(activeTab.id, urlToInspect);
         setCookieSummary(res);
       }
     }
@@ -868,6 +1054,21 @@ export function SecBrowserShell() {
                 </button>
               )}
 
+              {currentBookmarkUrl && (
+                <button
+                  type="button"
+                  onClick={toggleBookmark}
+                  className={`text-xs px-1 transition-colors flex-shrink-0 ${
+                    isBookmarked
+                      ? "text-amber-400 hover:text-amber-300"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                  title={isBookmarked ? "Remove Bookmark" : "Bookmark This Page"}
+                >
+                  {isBookmarked ? "★" : "☆"}
+                </button>
+              )}
+
               {omniboxText && (
                 <button
                   type="button"
@@ -882,7 +1083,18 @@ export function SecBrowserShell() {
 
             {omniboxFocused && (
               <div className="absolute left-0 right-0 mt-1.5 rounded-2xl border border-zinc-800 bg-zinc-950/95 backdrop-blur-md shadow-2xl p-2 z-50 space-y-1">
-                {omniboxText.trim() && (
+                {quickDecode && (
+                  <div className="px-3 py-2 rounded-xl border border-red-500/30 bg-red-500/10 space-y-0.5">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-red-300">
+                      {quickDecode.kind}
+                    </div>
+                    <div className="text-[11px] font-mono text-zinc-200 break-all">
+                      {quickDecode.preview}
+                    </div>
+                  </div>
+                )}
+
+                {omniboxText.trim() && !quickDecode && (
                   <button
                     type="button"
                     onMouseDown={() => runSearchQuery(omniboxText)}
@@ -1013,25 +1225,86 @@ export function SecBrowserShell() {
               <>
                 <button
                   type="button"
-                  onClick={toggleTrackerShield}
+                  onClick={() => {
+                    setShieldMenuOpen((o) => !o);
+                    setProxyMenuOpen(false);
+                    setAuditPopoverOpen(false);
+                  }}
                   className={[
                     "hidden md:inline-flex items-center gap-1 px-2 h-7 rounded-full text-[10px] font-mono border transition-colors",
-                    blockTrackers
+                    shieldSettings.blockTrackers || shieldSettings.httpsOnly
                       ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
                       : "border-zinc-800 bg-zinc-900/70 text-zinc-500 hover:text-zinc-300",
                   ].join(" ")}
-                  title="Block third-party ad & telemetry trackers"
+                  title="Privacy & Hardening Shield (Trackers, HTTPS-Only, Referrer, User-Agent, Permissions)"
                 >
                   <span>Shield</span>
-                  {blockedTrackerCount > 0 && (
-                    <span className="text-[9px] opacity-80">{blockedTrackerCount}</span>
+                  {blockedTrackerCount + blockedPermissionCount > 0 && (
+                    <span className="text-[9px] opacity-80">
+                      {blockedTrackerCount + blockedPermissionCount}
+                    </span>
                   )}
                 </button>
+
+                {shieldMenuOpen && (
+                  <div className="absolute right-0 top-9 w-72 rounded-2xl border border-zinc-800 bg-zinc-950/95 backdrop-blur-xl shadow-2xl p-3.5 z-50 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+                      <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-semibold">
+                        Browser Hardening
+                      </span>
+                      <span className="text-[10px] font-mono text-zinc-500">
+                        Blocked: {blockedTrackerCount}T · {blockedPermissionCount}P
+                      </span>
+                    </div>
+
+                    {(
+                      [
+                        ["blockTrackers", "Block Trackers & Miners"],
+                        ["httpsOnly", "HTTPS-Only Upgrade"],
+                        ["stripReferer", "Strip Cross-Site Referer"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label
+                        key={key}
+                        className="flex items-center justify-between cursor-pointer py-0.5 text-zinc-200"
+                      >
+                        <span className="text-xs">{label}</span>
+                        <input
+                          type="checkbox"
+                          checked={shieldSettings[key]}
+                          onChange={(e) => toggleShieldSetting({ [key]: e.target.checked })}
+                          className="accent-red-500"
+                        />
+                      </label>
+                    ))}
+
+                    <div className="pt-1.5 border-t border-zinc-800 space-y-1">
+                      <div className="text-[10px] font-mono text-zinc-500">User-Agent Profile</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(["default", "hardened", "mobile"] as const).map((p) => (
+                          <button
+                            key={p}
+                            type="button"
+                            onClick={() => toggleShieldSetting({ uaProfile: p })}
+                            className={`py-1 rounded-lg text-[10px] font-mono capitalize border ${
+                              shieldSettings.uaProfile === p
+                                ? "border-red-500/60 bg-red-500/15 text-red-200"
+                                : "border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <button
                   type="button"
                   onClick={() => {
                     setProxyMenuOpen((o) => !o);
+                    setShieldMenuOpen(false);
                     setAuditPopoverOpen(false);
                   }}
                   className={[
@@ -1148,7 +1421,56 @@ export function SecBrowserShell() {
             </span>
           </div>
         </div>
+
+        {/* ROW 3 (Optional): Bookmarks Bar */}
+        {bookmarksBarVisible && bookmarks.length > 0 && (
+          <div className="flex items-center gap-1.5 px-3 py-1 bg-[#11090c] border-t border-zinc-900/80 overflow-x-auto text-[11px]">
+            {bookmarks.map((bm) => (
+              <div
+                key={bm.id}
+                className="group inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-zinc-900/80 border border-zinc-800/80 hover:border-red-500/40 text-zinc-300 flex-shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => runSearchQuery(bm.url)}
+                  className="hover:text-white truncate max-w-[140px]"
+                  title={bm.url}
+                >
+                  {bm.title}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = bookmarks.filter((x) => x.id !== bm.id);
+                    setBookmarks(next);
+                    try {
+                      window.localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(next));
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
+                  className="text-zinc-600 hover:text-red-400 text-[10px]"
+                  aria-label={`Remove ${bm.title}`}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </header>
+
+      {/* ==================== POPOVER CLICK-OUTSIDE BACKDROP ==================== */}
+      {(shieldMenuOpen || proxyMenuOpen || auditPopoverOpen) && (
+        <div
+          className="fixed inset-0 top-[84px] z-30 bg-black/25"
+          onClick={() => {
+            setShieldMenuOpen(false);
+            setProxyMenuOpen(false);
+            setAuditPopoverOpen(false);
+          }}
+        />
+      )}
 
       {/* ==================== SLIDE-OUT TOOLS DRAWER (On Demand) ==================== */}
       {toolsDrawerOpen && (
@@ -1263,6 +1585,42 @@ export function SecBrowserShell() {
           );
         })}
       </main>
+      {/* ==================== DOWNLOAD SHA-256 TOAST ==================== */}
+      {latestDownload && (
+        <div className="fixed bottom-4 right-4 z-50 w-80 rounded-xl border border-zinc-800 bg-zinc-950/95 backdrop-blur-xl p-3 shadow-2xl space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-zinc-100 truncate">
+              {latestDownload.state === "completed" ? "Downloaded: " : "Download: "}
+              {latestDownload.filename}
+            </span>
+            <button
+              type="button"
+              onClick={() => setLatestDownload(null)}
+              className="text-zinc-500 hover:text-zinc-200 px-1"
+            >
+              ×
+            </button>
+          </div>
+          {latestDownload.sha256 && (
+            <>
+              <div className="text-[10px] font-mono text-zinc-400 truncate">
+                SHA-256: {latestDownload.sha256}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const hash = latestDownload.sha256!;
+                  setLatestDownload(null);
+                  runSearchQuery(hash);
+                }}
+                className="w-full py-1.5 rounded-lg bg-red-600/20 border border-red-500/40 text-red-200 text-[11px] font-mono hover:bg-red-600/30 transition-colors"
+              >
+                Check Hash in MalwareBazaar →
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

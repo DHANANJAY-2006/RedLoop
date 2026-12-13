@@ -28,6 +28,21 @@ export type DesktopCookieSummary = {
   cookies: { name: string; httpOnly: boolean; secure: boolean; sameSite: string }[];
 };
 
+export type DesktopDownloadEvent = {
+  filename: string;
+  state: "completed" | "cancelled" | "interrupted";
+  bytes: number;
+  sha256?: string;
+  savePath?: string;
+};
+
+export type DesktopShieldSettings = {
+  blockTrackers: boolean;
+  httpsOnly: boolean;
+  stripReferer: boolean;
+  uaProfile: "default" | "hardened" | "mobile";
+};
+
 export type DesktopBridge = {
   isDesktop: boolean;
   navigateTab: (tabId: string, url: string, isolated?: boolean) => Promise<{ ok: boolean; error?: string }>;
@@ -44,6 +59,9 @@ export type DesktopBridge = {
   toggleDevTools: (tabId: string) => Promise<{ ok: boolean }>;
   setCaptureEnabled: (enabled: boolean) => Promise<{ ok: boolean; captureEnabled: boolean }>;
   setBlockTrackers: (enabled: boolean) => Promise<{ ok: boolean; blockTrackers: boolean }>;
+  setShieldSettings: (
+    settings: Partial<DesktopShieldSettings>,
+  ) => Promise<{ ok: boolean } & DesktopShieldSettings>;
   setProxyMode: (
     mode: "direct" | "tor" | "custom",
     customRules?: string,
@@ -55,6 +73,8 @@ export type DesktopBridge = {
   onTrafficEvent: (cb: (ev: DesktopTrafficEvent) => void) => () => void;
   onOpenNewTab: (cb: (ev: { url: string; isolated?: boolean }) => void) => () => void;
   onTrackerCount: (cb: (count: number) => void) => () => void;
+  onBlockedPermission: (cb: (info: { permission: string; count: number }) => void) => () => void;
+  onDownloadEvent: (cb: (ev: DesktopDownloadEvent) => void) => () => void;
 };
 
 export function getDesktopBridge(): DesktopBridge | null {

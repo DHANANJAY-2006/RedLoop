@@ -135,9 +135,10 @@ async def _replay_then_live_recap(
             if isinstance(rec, dict):
                 attack_logs.append(rec)
 
-    # Stream the cached events, dropping any old recap so it doesn't double up.
+    # Stream the cached events; keep recorded recap if no live Anthropic key is set.
+    skip = {"recap_token", "recap_done"} if client is not None else set()
     async for ev in safety.play_replay_entries(
-        entries, banner_reason, skip_types={"recap_token", "recap_done"}
+        entries, banner_reason, skip_types=skip
     ):
         yield ev
 
@@ -211,7 +212,14 @@ async def run_campaign(
     )
 
     if client is None:
-        yield events.error("ANTHROPIC_API_KEY not set on backend")
+        if safety.has_replay(technique_short):
+            async for ev in _replay_then_live_recap(
+                technique, technique_short, "offline standalone mode", None
+            ):
+                yield ev
+            yield events.done()
+            return
+        yield events.error("ANTHROPIC_API_KEY not set and no replay available")
         yield events.done()
         return
 

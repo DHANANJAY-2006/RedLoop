@@ -7,9 +7,16 @@ import {
   WebContentsView,
 } from "electron";
 import { ChildProcess, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+
+// Harden Chromium against WebRTC local/public IP leaks
+app.commandLine.appendSwitch(
+  "force-webrtc-ip-handling-policy",
+  "disable_non_proxied_udp",
+);
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -75,7 +82,27 @@ const TRACKER_DOMAINS = [
   "quantserve.com",
   "clarity.ms",
   "bing.com/action",
+  "coinhive.com",
+  "coin-hive.com",
+  "jsecoin.com",
+  "minero.cc",
+  "fullstory.com",
+  "mouseflow.com",
+  "newrelic.com",
+  "nr-data.net",
+  "sentry.io",
+  "bugsnag.com",
+  "demdex.net",
+  "omtrdc.net",
 ];
+
+const UA_PROFILES: Record<"default" | "hardened" | "mobile", string | null> = {
+  default: null,
+  hardened:
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+  mobile:
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
+};
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -98,9 +125,16 @@ let activeTabId: string | null = null;
 let activeIsWebTab = false;
 let overlayOpen = false;
 let headerHeight = DEFAULT_HEADER_HEIGHT;
+
 let captureEnabled = false;
 let blockTrackers = true;
+let httpsOnly = true;
+let stripReferer = true;
+let uaProfile: "default" | "hardened" | "mobile" = "default";
+let activeProxyConfig: Electron.ProxyConfig = { mode: "direct" };
+
 let blockedTrackerCount = 0;
+let blockedPermissionCount = 0;
 let trafficSeq = 1;
 let embeddedBackendProc: ChildProcess | null = null;
 
@@ -223,6 +257,15 @@ function isTrackerUrl(rawUrl: string): boolean {
   }
 }
 
+function isLocalHostUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
 function sanitizeHeadersForCapture(headers: Record<string, string | string[]>): string {
   const safeKeys = [
     "content-type",
@@ -325,6 +368,22 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
 
   const ses = session.fromPartition(partition);
 
+  // 1. Deny-by-default permissions (blocks silent camera/mic/location/notifications/MIDI)
+  ses.setPermissionRequestHandler((_wc, permission, callback) => {
+    const allowed = permission === "fullscreen" || permission === "clipboard-sanitized-write";
+    if (!allowed) {
+      blockedPermissionCount += 1;
+      if (shellView && !shellView.webContents.isDestroyed()) {
+        shellView.webContents.send("redloop:blocked-permission", {
+          permission,
+          count: blockedPermissionCount,
+        });
+      }
+    }
+    callback(allowed);
+  });
+
+  // 2. Tracker blocking + HTTPS-Only upgrade on outbound web requests
   ses.webRequest.onBeforeRequest((details, callback) => {
     if (
       blockTrackers &&
@@ -339,9 +398,49 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
       callback({ cancel: true });
       return;
     }
+
+    if (
+      httpsOnly &&
+      details.resourceType === "mainFrame" &&
+      details.url.startsWith("http://") &&
+      !isLocalHostUrl(details.url)
+    ) {
+      callback({ redirectURL: details.url.replace(/^http:\/\//i, "https://") });
+      return;
+    }
+
     callback({ cancel: false });
   });
 
+  // 3. Telemetry & Cross-Origin Referrer Stripping + User-Agent Profile
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const reqHeaders = { ...details.requestHeaders };
+
+    // Remove Chrome telemetry header
+    delete reqHeaders["X-Client-Data"];
+
+    // Strip cross-site Referer
+    if (stripReferer && reqHeaders.Referer && details.url.startsWith("http")) {
+      try {
+        const refOrigin = new URL(String(reqHeaders.Referer)).origin;
+        const targetOrigin = new URL(details.url).origin;
+        if (refOrigin !== targetOrigin) {
+          delete reqHeaders.Referer;
+        }
+      } catch {
+        delete reqHeaders.Referer;
+      }
+    }
+
+    const customUa = UA_PROFILES[uaProfile];
+    if (customUa) {
+      reqHeaders["User-Agent"] = customUa;
+    }
+
+    callback({ requestHeaders: reqHeaders });
+  });
+
+  // 4. Header Audit & Live Traffic Capture
   ses.webRequest.onCompleted((details) => {
     if (!details.url.startsWith("http://") && !details.url.startsWith("https://")) {
       return;
@@ -393,6 +492,34 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
           : "",
       });
     }
+  });
+
+  // 5. Safe Download Manager + Automatic SHA-256 Hash Calculation
+  ses.on("will-download", (_event, item) => {
+    const filename = path.basename(item.getFilename() || "download.bin");
+    const safeDest = path.join(app.getPath("downloads"), filename);
+    item.setSavePath(safeDest);
+
+    item.once("done", (_e, state) => {
+      let sha256: string | undefined;
+      if (state === "completed" && fs.existsSync(safeDest)) {
+        try {
+          const data = fs.readFileSync(safeDest);
+          sha256 = crypto.createHash("sha256").update(data).digest("hex");
+        } catch {
+          sha256 = undefined;
+        }
+      }
+      if (shellView && !shellView.webContents.isDestroyed()) {
+        shellView.webContents.send("redloop:download-event", {
+          filename,
+          state: state === "completed" ? "completed" : state === "cancelled" ? "cancelled" : "interrupted",
+          bytes: item.getTotalBytes(),
+          sha256,
+          savePath: safeDest,
+        });
+      }
+    });
   });
 }
 
@@ -494,6 +621,13 @@ function getOrCreateSiteTab(tabId: string, isolated: boolean): SiteTabRecord {
     emitTabState(rec);
   });
 
+  view.webContents.on("did-fail-load", (_e, errorCode, _desc, validatedUrl, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    rec.isLoading = false;
+    rec.url = validatedUrl || rec.url;
+    emitTabState(rec);
+  });
+
   view.webContents.on("did-navigate", (_e, url) => {
     rec.url = url;
     emitTabState(rec);
@@ -512,6 +646,9 @@ function getOrCreateSiteTab(tabId: string, isolated: boolean): SiteTabRecord {
   mainWindow?.contentView.addChildView(view);
   view.setVisible(false);
   siteTabs.set(tabId, rec);
+  if (activeProxyConfig.mode !== "direct") {
+    session.fromPartition(partition).setProxy(activeProxyConfig).catch(() => {});
+  }
   return rec;
 }
 
@@ -532,6 +669,23 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  // Lock the RedLoop shell frame strictly to its trusted origin, routing external links into new RedLoop tabs
+  shellView.webContents.on("will-navigate", (event, targetUrl) => {
+    const allowedPrefix = DEV_UI_URL || "app://redloop";
+    if (!targetUrl.startsWith(allowedPrefix)) {
+      event.preventDefault();
+      if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
+        shellView?.webContents.send("redloop:open-new-tab", { url: targetUrl });
+      }
+    }
+  });
+  shellView.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+      shellView?.webContents.send("redloop:open-new-tab", { url });
+    }
+    return { action: "deny" };
   });
 
   mainWindow.contentView.addChildView(shellView);
@@ -558,9 +712,12 @@ ipcMain.handle(
     _evt,
     args: { tabId: string; url: string; isolated?: boolean },
   ) => {
-    const targetUrl = (args.url || "").trim();
+    let targetUrl = (args.url || "").trim();
     if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
       return { ok: false, error: "Only http:// and https:// URLs are supported." };
+    }
+    if (httpsOnly && targetUrl.startsWith("http://") && !isLocalHostUrl(targetUrl)) {
+      targetUrl = targetUrl.replace(/^http:\/\//i, "https://");
     }
     const rec = getOrCreateSiteTab(args.tabId, Boolean(args.isolated));
     rec.url = targetUrl;
@@ -656,6 +813,31 @@ ipcMain.handle("browser:set-block-trackers", (_evt, args: { enabled: boolean }) 
 });
 
 ipcMain.handle(
+  "browser:set-shield-settings",
+  (
+    _evt,
+    args: {
+      blockTrackers?: boolean;
+      httpsOnly?: boolean;
+      stripReferer?: boolean;
+      uaProfile?: "default" | "hardened" | "mobile";
+    },
+  ) => {
+    if (typeof args.blockTrackers === "boolean") blockTrackers = args.blockTrackers;
+    if (typeof args.httpsOnly === "boolean") httpsOnly = args.httpsOnly;
+    if (typeof args.stripReferer === "boolean") stripReferer = args.stripReferer;
+    if (args.uaProfile && args.uaProfile in UA_PROFILES) uaProfile = args.uaProfile;
+    return {
+      ok: true,
+      blockTrackers,
+      httpsOnly,
+      stripReferer,
+      uaProfile,
+    };
+  },
+);
+
+ipcMain.handle(
   "browser:set-proxy",
   async (
     _evt,
@@ -665,20 +847,26 @@ ipcMain.handle(
     for (const rec of siteTabs.values()) {
       partitions.add(rec.partition);
     }
-    const config =
-      args.mode === "tor"
-        ? {
-            mode: "fixed_servers" as const,
-            proxyRules: "socks5://127.0.0.1:9050",
-            proxyBypassRules: "<local>",
-          }
-        : args.mode === "custom" && args.customRules?.trim()
-        ? {
-            mode: "fixed_servers" as const,
-            proxyRules: args.customRules.trim(),
-            proxyBypassRules: "<local>",
-          }
-        : { mode: "direct" as const };
+    let config: Electron.ProxyConfig = { mode: "direct" };
+    if (args.mode === "tor") {
+      config = {
+        mode: "fixed_servers",
+        proxyRules: "socks5://127.0.0.1:9050",
+        proxyBypassRules: "<local>",
+      };
+    } else if (args.mode === "custom" && args.customRules?.trim()) {
+      const raw = args.customRules.trim();
+      const normalized =
+        raw.includes("=") || raw.includes("://")
+          ? raw
+          : `http=${raw};https=${raw}`;
+      config = {
+        mode: "fixed_servers",
+        proxyRules: normalized,
+        proxyBypassRules: "<local>",
+      };
+    }
+    activeProxyConfig = config;
 
     await Promise.all(
       Array.from(partitions).map((p) => session.fromPartition(p).setProxy(config)),
@@ -739,7 +927,18 @@ app.whenReady().then(async () => {
 
 app.on("before-quit", () => {
   if (embeddedBackendProc && !embeddedBackendProc.killed) {
-    embeddedBackendProc.kill("SIGTERM");
+    if (process.platform === "win32" && embeddedBackendProc.pid) {
+      try {
+        spawn("taskkill", ["/pid", String(embeddedBackendProc.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      } catch {
+        embeddedBackendProc.kill();
+      }
+    } else {
+      embeddedBackendProc.kill("SIGTERM");
+    }
     embeddedBackendProc = null;
   }
 });

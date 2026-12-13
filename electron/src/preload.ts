@@ -50,6 +50,21 @@ export type DesktopCookieSummary = {
   cookies: { name: string; httpOnly: boolean; secure: boolean; sameSite: string }[];
 };
 
+export type DesktopDownloadEvent = {
+  filename: string;
+  state: "completed" | "cancelled" | "interrupted";
+  bytes: number;
+  sha256?: string;
+  savePath?: string;
+};
+
+export type DesktopShieldSettings = {
+  blockTrackers: boolean;
+  httpsOnly: boolean;
+  stripReferer: boolean;
+  uaProfile: "default" | "hardened" | "mobile";
+};
+
 const api = {
   isDesktop: true,
   navigateTab: (tabId: string, url: string, isolated = false) =>
@@ -69,6 +84,8 @@ const api = {
     ipcRenderer.invoke("browser:set-capture", { enabled }),
   setBlockTrackers: (enabled: boolean) =>
     ipcRenderer.invoke("browser:set-block-trackers", { enabled }),
+  setShieldSettings: (settings: Partial<DesktopShieldSettings>) =>
+    ipcRenderer.invoke("browser:set-shield-settings", settings),
   setProxyMode: (mode: "direct" | "tor" | "custom", customRules?: string) =>
     ipcRenderer.invoke("browser:set-proxy", { mode, customRules }),
   inspectCookies: (tabId: string, url: string): Promise<DesktopCookieSummary> =>
@@ -100,6 +117,16 @@ const api = {
     const handler = (_: unknown, count: number) => cb(count);
     ipcRenderer.on("redloop:tracker-count", handler);
     return () => ipcRenderer.removeListener("redloop:tracker-count", handler);
+  },
+  onBlockedPermission: (cb: (info: { permission: string; count: number }) => void) => {
+    const handler = (_: unknown, info: { permission: string; count: number }) => cb(info);
+    ipcRenderer.on("redloop:blocked-permission", handler);
+    return () => ipcRenderer.removeListener("redloop:blocked-permission", handler);
+  },
+  onDownloadEvent: (cb: (ev: DesktopDownloadEvent) => void) => {
+    const handler = (_: unknown, ev: DesktopDownloadEvent) => cb(ev);
+    ipcRenderer.on("redloop:download-event", handler);
+    return () => ipcRenderer.removeListener("redloop:download-event", handler);
   },
 };
 

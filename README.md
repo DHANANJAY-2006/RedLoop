@@ -8,12 +8,23 @@ Browse the live web normally while inspecting security headers, blocking tracker
 
 ## Download & Install (macOS & Windows)
 
-Download the latest standalone installer from **[GitHub Releases](https://github.com/DHANANJAY-2006/RedLoop/releases)**:
+Download the standalone installer from **[GitHub Releases](https://github.com/DHANANJAY-2006/RedLoop/releases)**.
 
-- **macOS (Apple Silicon):** `RedLoop-1.0.0-mac-arm64.dmg` — drag **RedLoop** to **Applications** and open.
-- **Windows (64-bit):** `RedLoop-Setup-1.0.0-win-x64.exe` — run the installer and launch **RedLoop**.
+> **No Python, Node.js, Docker, or terminal commands needed.** Just download the installer and double-click it.
 
-> **Zero dependencies required:** Python, Node.js, Docker, and API keys are **not** needed. RedLoop bundles Chromium, the UI, and its security & search engine inside the app.
+### macOS (Apple Silicon)
+1. Download **`RedLoop-1.0.0-mac-arm64.dmg`** (~118 MB).
+2. Open the `.dmg` and drag **RedLoop** into **Applications**.
+3. On first launch, if macOS Gatekeeper warns about an unidentified developer, run once in Terminal:
+   ```bash
+   xattr -cr /Applications/RedLoop.app
+   ```
+   Then open **RedLoop** normally.
+
+### Windows (64-bit)
+1. Download **`RedLoop-Setup-1.0.0-win-x64.exe`** (~98 MB — make sure the downloaded file size is ~98 MB, not `0 KB`).
+2. Double-click the `.exe` installer directly (do **not** run `python` or `pip` commands).
+3. If Windows SmartScreen appears, click **More info → Run anyway**.
 
 ---
 
@@ -46,25 +57,9 @@ Download the latest standalone installer from **[GitHub Releases](https://github
 
 ---
 
-## Building from Source (Developers)
+## Developers
 
-### Prerequisites
-- **Node.js 20+** and **Python 3.12+**
-
-```bash
-# 1. Setup local Python engine
-python3.12 -m venv .venv
-.venv/bin/pip install -r backend/requirements.txt
-
-# 2. Build static browser UI
-cd frontend && npm install && npm run build && cd ..
-
-# 3. Launch RedLoop Desktop
-cd electron && npm install && npm start
-```
-
-### Packaging Installers (`.dmg` / `.exe`)
-Automated builds for macOS and Windows run via [`.github/workflows/release.yml`](.github/workflows/release.yml) whenever a version tag (`v1.0.0`) is pushed or triggered from **GitHub Actions → Run workflow**.
+Want to run or build from source? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 

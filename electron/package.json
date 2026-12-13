@@ -20,6 +20,7 @@
   "build": {
     "appId": "dev.redloop.browser",
     "productName": "RedLoop",
+    "afterPack": "./afterPack.js",
     "directories": {
       "buildResources": "build",
       "output": "../release"
