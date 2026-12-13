@@ -7,11 +7,42 @@ APP_PATH="/Applications/RedLoop.app"
 
 chmod +x "$REPO_DIR/scripts/launch-redloop.sh"
 
-# Build lightweight AppleScript app bundle in /Applications/RedLoop.app
+# Build a native macOS .app bundle (no AppleScript permissions needed)
 rm -rf "$APP_PATH"
-osacompile -o "$APP_PATH" -e "do shell script \"bash '$REPO_DIR/scripts/launch-redloop.sh' >/dev/null 2>&1 &\""
+mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 
-# Generate a custom Obsidian + Kali-Red RedLoop .icns app icon using Python + sips + iconutil
+cat > "$APP_PATH/Contents/Info.plist" << 'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>RedLoop</string>
+  <key>CFBundleIconFile</key>
+  <string>RedLoop</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.redloop.browser</string>
+  <key>CFBundleName</key>
+  <string>RedLoop</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+
+cat > "$APP_PATH/Contents/MacOS/RedLoop" << LAUNCHER
+#!/usr/bin/env bash
+exec "$REPO_DIR/scripts/launch-redloop.sh"
+LAUNCHER
+chmod +x "$APP_PATH/Contents/MacOS/RedLoop"
+
+# Generate custom Obsidian + Kali-Red RedLoop .icns icon
 ICON_TMP="$(mktemp -d)"
 python3 - "$ICON_TMP/icon_1024.png" << 'PY'
 import struct, sys, zlib
@@ -20,32 +51,25 @@ size = 256
 cx = cy = size / 2.0
 rows = []
 for y in range(size):
-    row = bytearray([0])  # filter type 0
+    row = bytearray([0])
     for x in range(size):
         dx = abs(x - cx)
         dy = abs(y - cy)
-        # Rounded square squircle mask
         corner = 52.0
         in_x = max(0.0, dx - (cx - corner))
         in_y = max(0.0, dy - (cy - corner))
-        dist_edge = (in_x * in_x + in_y * in_y) ** 0.5
-        if dist_edge > corner:
+        if (in_x * in_x + in_y * in_y) ** 0.5 > corner:
             row.extend((0, 0, 0, 0))
             continue
 
-        # Radial distance from center for RedLoop ring & core
         r = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
         if 58 <= r <= 82:
-            # Crimson outer loop ring
             row.extend((239, 68, 68, 255))
         elif r < 28:
-            # Bright scarlet core dot
             row.extend((248, 113, 113, 255))
         elif 82 < r <= 94:
-            # Subtle dark red glow
             row.extend((90, 20, 24, 255))
         else:
-            # Obsidian background
             row.extend((14, 14, 18, 255))
     rows.append(bytes(row))
 
@@ -66,10 +90,9 @@ for px in 16 32 64 128 256; do
   px2=$((px * 2))
   sips -z "$px2" "$px2" "$ICON_TMP/icon_1024.png" --out "$ICONSET/icon_${px}x${px}@2x.png" >/dev/null
 done
-iconutil -c icns "$ICONSET" -o "$APP_PATH/Contents/Resources/applet.icns"
+iconutil -c icns "$ICONSET" -o "$APP_PATH/Contents/Resources/RedLoop.icns"
 rm -rf "$ICON_TMP"
 
-# Re-sign bundle after replacing icon and refresh Finder/Launchpad cache
 codesign --force --deep --sign - "$APP_PATH" >/dev/null 2>&1 || true
 touch "$APP_PATH"
 echo "Installed $APP_PATH successfully!"
