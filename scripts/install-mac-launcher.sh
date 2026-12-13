@@ -4,48 +4,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_PATH="/Applications/RedLoop.app"
+ELECTRON_APP="$REPO_DIR/electron/node_modules/electron/dist/Electron.app"
 
-chmod +x "$REPO_DIR/scripts/launch-redloop.sh"
+if [ ! -d "$ELECTRON_APP" ]; then
+  echo "Electron runtime not found at $ELECTRON_APP"
+  exit 1
+fi
 
-# Build a native macOS .app bundle (no AppleScript permissions needed)
+# Ensure electron TypeScript is compiled
+(cd "$REPO_DIR/electron" && npm run build >/dev/null)
+
+# Clone Electron.app into /Applications/RedLoop.app and brand it as RedLoop
 rm -rf "$APP_PATH"
-mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
-
-cat > "$APP_PATH/Contents/Info.plist" << 'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key>
-  <string>RedLoop</string>
-  <key>CFBundleIconFile</key>
-  <string>RedLoop</string>
-  <key>CFBundleIdentifier</key>
-  <string>dev.redloop.browser</string>
-  <key>CFBundleName</key>
-  <string>RedLoop</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-</dict>
-</plist>
-PLIST
-
-cat > "$APP_PATH/Contents/MacOS/launcher.c" << LAUNCHER_C
-#include <unistd.h>
-int main(void) {
-    execl("/bin/bash", "bash", "$REPO_DIR/scripts/launch-redloop.sh", (char *)NULL);
-    return 1;
-}
-LAUNCHER_C
-clang -O2 "$APP_PATH/Contents/MacOS/launcher.c" -o "$APP_PATH/Contents/MacOS/RedLoop"
-rm -f "$APP_PATH/Contents/MacOS/launcher.c"
-chmod +x "$APP_PATH/Contents/MacOS/RedLoop"
+ditto "$ELECTRON_APP" "$APP_PATH"
 
 # Generate custom Obsidian + Kali-Red RedLoop .icns icon
 ICON_TMP="$(mktemp -d)"
@@ -95,10 +66,20 @@ for px in 16 32 64 128 256; do
   px2=$((px * 2))
   sips -z "$px2" "$px2" "$ICON_TMP/icon_1024.png" --out "$ICONSET/icon_${px}x${px}@2x.png" >/dev/null
 done
-iconutil -c icns "$ICONSET" -o "$APP_PATH/Contents/Resources/RedLoop.icns"
+iconutil -c icns "$ICONSET" -o "$APP_PATH/Contents/Resources/electron.icns"
 rm -rf "$ICON_TMP"
+
+# Update Info.plist so macOS Dock & Menu Bar show "RedLoop" instead of "Electron"
+PLIST="$APP_PATH/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleName RedLoop" "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName RedLoop" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string RedLoop" "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.redloop.browser" "$PLIST"
+
+# Symlink Contents/Resources/app -> live electron/ folder so latest edits run automatically
+rm -rf "$APP_PATH/Contents/Resources/app" "$APP_PATH/Contents/Resources/default_app.asar"
+ln -s "$REPO_DIR/electron" "$APP_PATH/Contents/Resources/app"
 
 codesign --force --deep --sign - "$APP_PATH" >/dev/null 2>&1 || true
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_PATH" >/dev/null 2>&1 || true
 touch "$APP_PATH"
-echo "Installed $APP_PATH successfully!"
+echo "Installed branded $APP_PATH successfully!"
