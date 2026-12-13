@@ -1080,16 +1080,31 @@ export function SecBrowserShell() {
                     Rendering {tab.url ?? "website"} inside RedLoop Chromium...
                   </div>
                 ) : (
-                  <div className="flex flex-col h-full w-full bg-zinc-950">
-                    <div className="flex items-center justify-between px-3 py-1.5 border-b border-zinc-800/80 bg-zinc-900/70 text-[11px] text-zinc-400">
-                      <span className="truncate font-mono">{tab.url}</span>
-                      <div className="flex items-center gap-2 flex-shrink-0">
+                  <div className="h-full w-full flex items-center justify-center p-6">
+                    <div className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-950/90 p-6 text-center space-y-4 shadow-2xl">
+                      <div className="text-xs font-mono text-zinc-400 truncate">
+                        {tab.url}
+                      </div>
+                      <p className="text-xs text-zinc-400 leading-relaxed">
+                        Standard browsers block embedding external websites inside `localhost:3000` (`X-Frame-Options` / `CSP`). Open the site in a browser tab below, or run the RedLoop Desktop app (`electron`) for native in-tab rendering.
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                        {tab.url && (
+                          <a
+                            href={tab.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-4 py-2 rounded-full bg-red-600 hover:bg-red-500 text-xs font-semibold text-white transition-colors"
+                          >
+                            Open Website →
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
                             openOrSwitchView("shield", { subMode: "url", target: tab.url })
                           }
-                          className="px-2.5 py-0.5 rounded border border-zinc-700 hover:border-red-500/50 text-zinc-200 transition-colors"
+                          className="px-4 py-2 rounded-full border border-zinc-700 hover:border-red-500/50 text-xs text-zinc-200 transition-colors"
                         >
                           Probe Headers
                         </button>
@@ -1098,31 +1113,12 @@ export function SecBrowserShell() {
                           onClick={() =>
                             openOrSwitchView("gold", { subMode: "url", target: tab.url })
                           }
-                          className="px-2.5 py-0.5 rounded border border-zinc-700 hover:border-red-500/50 text-zinc-200 transition-colors"
+                          className="px-4 py-2 rounded-full border border-zinc-700 hover:border-red-500/50 text-xs text-zinc-200 transition-colors"
                         >
                           Crawl Boundaries
                         </button>
-                        {tab.url && (
-                          <a
-                            href={tab.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-2.5 py-0.5 rounded bg-red-600/20 border border-red-500/40 text-red-200 hover:bg-red-600/30 transition-colors"
-                          >
-                            Pop Out ↗
-                          </a>
-                        )}
                       </div>
                     </div>
-                    {tab.url && (
-                      <iframe
-                        key={`${tab.id}-${tab.url}-${tab.reloadKey}`}
-                        src={tab.url}
-                        title={tab.title}
-                        className="flex-1 w-full border-0 bg-white"
-                        sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
-                      />
-                    )}
                   </div>
                 )
               )}
