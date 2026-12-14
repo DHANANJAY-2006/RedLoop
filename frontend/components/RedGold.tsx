@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE } from "@/lib/useCampaign";
 import { getFindingsContext, updateFindingsContext, useFindingsContext } from "@/lib/findingsStore";
 
@@ -156,6 +156,66 @@ export function RedGold({
   const [error, setError] = useState<string | null>(null);
   const { pendingTrafficTrace } = useFindingsContext();
 
+  const executeAnalysis = useCallback(
+    async (params: {
+      mode: GoldInputMode;
+      url: string;
+      trace: string;
+      name: string;
+      ext: string;
+    }) => {
+      const valid =
+        params.mode === "url" ? Boolean(params.url.trim()) : Boolean(params.trace.trim());
+      if (!valid) return;
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`${API_BASE}/api/gold/analyze`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            target_name: params.name,
+            input_mode: params.mode,
+            raw_trace: params.mode === "trace" ? params.trace : "",
+            target_url: params.mode === "url" ? params.url : "",
+            external_findings_raw: params.ext.trim() ? params.ext : null,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data?.detail ?? `Analysis failed (${res.status})`);
+          return;
+        }
+        const parsed = data as GoldResponse;
+        setResult(parsed);
+        setIntakeOpen(false);
+        setSelectedNodeId(null);
+        updateFindingsContext({
+          traffic: {
+            target: parsed.target,
+            inputMode: parsed.inputMode,
+            scorecard: {
+              score: parsed.scorecard.score,
+              passedCount: parsed.scorecard.passedCount,
+              flaggedCount: parsed.scorecard.flaggedCount,
+            },
+            findings: parsed.findings.slice(0, 12).map((f) => ({
+              severity: f.severity,
+              title: f.title,
+              description: f.description,
+            })),
+            updatedAt: Date.now(),
+          },
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Network error");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!pendingTrafficTrace || !pendingTrafficTrace.trim()) return;
     const traceCopy = pendingTrafficTrace;
@@ -163,63 +223,30 @@ export function RedGold({
       setInputMode("trace");
       setRawTrace(traceCopy);
       setTraceFilename("live-browser-capture.jsonl");
-      setTargetName((prev) => (prev.trim() ? prev : "Live Browser Session"));
-      setIntakeOpen(true);
+      setTargetName("Live Browser Session");
+      setIntakeOpen(false);
       updateFindingsContext({ pendingTrafficTrace: null });
+      void executeAnalysis({
+        mode: "trace",
+        url: "",
+        trace: traceCopy,
+        name: "Live Browser Session",
+        ext: "",
+      });
     });
-  }, [pendingTrafficTrace]);
+  }, [pendingTrafficTrace, executeAnalysis]);
 
   const canRun =
     inputMode === "url" ? Boolean(targetUrl.trim()) : Boolean(rawTrace.trim());
 
-  const runAnalysis = async () => {
-    if (!canRun) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`${API_BASE}/api/gold/analyze`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          target_name: targetName,
-          input_mode: inputMode,
-          raw_trace: inputMode === "trace" ? rawTrace : "",
-          target_url: inputMode === "url" ? targetUrl : "",
-          external_findings_raw: extImport.trim() ? extImport : null,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data?.detail ?? `Analysis failed (${res.status})`);
-        return;
-      }
-      setResult(data as GoldResponse);
-      setIntakeOpen(false);
-      setSelectedNodeId(null);
-      const parsed = data as GoldResponse;
-      updateFindingsContext({
-        traffic: {
-          target: parsed.target,
-          inputMode: parsed.inputMode,
-          scorecard: {
-            score: parsed.scorecard.score,
-            passedCount: parsed.scorecard.passedCount,
-            flaggedCount: parsed.scorecard.flaggedCount,
-          },
-          findings: parsed.findings.slice(0, 12).map((f) => ({
-            severity: f.severity,
-            title: f.title,
-            description: f.description,
-          })),
-          updatedAt: Date.now(),
-        },
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const runAnalysis = () =>
+    executeAnalysis({
+      mode: inputMode,
+      url: targetUrl,
+      trace: rawTrace,
+      name: targetName,
+      ext: extImport,
+    });
 
   const handleTraceFile = async (file: File | undefined) => {
     if (!file) return;
@@ -302,7 +329,7 @@ export function RedGold({
   };
 
   return (
-    <div className="w-full space-y-6 pb-12">
+    <div className="w-full min-w-0 space-y-6 pb-12">
       {/* Header Banner */}
       <section className="pl-fade-rise border-b border-zinc-800/70 pb-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="space-y-1.5 max-w-2xl">
@@ -565,8 +592,8 @@ export function RedGold({
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded-lg border border-zinc-900 bg-zinc-950 p-2">
-                <svg viewBox="0 0 960 400" className="w-full min-w-[700px] h-[360px]">
+              <div className="w-full max-w-full overflow-x-auto rounded-lg border border-zinc-900 bg-zinc-950 p-2">
+                <svg viewBox="0 0 960 400" className="w-full h-[360px]">
                   {graphLayout.edges.map((e, idx) => {
                     const active =
                       !selectedNodeId ||
@@ -788,16 +815,16 @@ export function RedGold({
           {lens === "trace" && (
             <section className="rounded-xl border border-zinc-800 bg-zinc-950/75 divide-y divide-zinc-800/70 max-h-[460px] overflow-auto font-mono text-xs">
               {result.events.map((ev) => (
-                <div key={ev.id} className="px-4 py-2.5 flex flex-wrap items-center gap-3">
-                  <span className="text-zinc-500 w-16">{ev.id}</span>
-                  <span className="text-sky-400 w-28 truncate">{ev.role}</span>
-                  <span className="text-zinc-400 w-14">{ev.method}</span>
-                  <span className="text-zinc-200 flex-1 truncate">{ev.path}</span>
-                  <span className={ev.allowed ? "text-emerald-400" : "text-rose-400"}>
+                <div key={ev.id} className="px-4 py-2.5 flex flex-wrap items-center gap-3 min-w-0">
+                  <span className="text-zinc-500 w-16 shrink-0">{ev.id}</span>
+                  <span className="text-sky-400 w-28 truncate shrink-0">{ev.role}</span>
+                  <span className="text-zinc-400 w-14 shrink-0">{ev.method}</span>
+                  <span className="text-zinc-200 flex-1 min-w-0 truncate">{ev.path}</span>
+                  <span className={ev.allowed ? "text-emerald-400 shrink-0" : "text-rose-400 shrink-0"}>
                     {ev.status}
                   </span>
                   {ev.bodyPreview && (
-                    <div className="w-full text-[11px] text-zinc-400 pl-20 break-all">
+                    <div className="w-full text-[11px] text-zinc-400 pl-4 sm:pl-20 break-all">
                       {ev.bodyPreview}
                     </div>
                   )}

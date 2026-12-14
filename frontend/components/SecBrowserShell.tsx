@@ -14,7 +14,13 @@ import {
   pushHttpHistory,
   updateFindingsContext,
 } from "@/lib/findingsStore";
-import type { InspectorTab } from "./WebInspector";
+import {
+  ingestHttpEventForPassiveAudit,
+  pushInterceptRequest,
+  pushWsEvent,
+  sendItemToRepeater,
+  setInspectorNavigation,
+} from "@/lib/inspectorStore";
 import { API_BASE } from "@/lib/useCampaign";
 import { AppView, HomeShowcase, SHOWCASE_MODULES } from "./HomeShowcase";
 
@@ -168,12 +174,19 @@ const TOOL_GROUPS: ToolMenuGroup[] = [
   {
     heading: "05 · Web Proxy & Inspector",
     items: [
-      { id: "insp-history", label: "HTTP History", badge: "PROXY", view: "inspector", subMode: "history" },
-      { id: "insp-sitemap", label: "Target Site Map", badge: "MAP", view: "inspector", subMode: "sitemap" },
+      { id: "insp-dashboard", label: "Dashboard & Overview", badge: "DASH", view: "inspector", subMode: "dashboard" },
+      { id: "insp-target", label: "Target Site Map & Scope", badge: "SCOPE", view: "inspector", subMode: "target" },
+      { id: "insp-intercept", label: "Proxy Intercept", badge: "PAUSE", view: "inspector", subMode: "intercept" },
+      { id: "insp-history", label: "HTTP & WS History", badge: "PROXY", view: "inspector", subMode: "history" },
+      { id: "insp-matchreplace", label: "Match & Replace", badge: "RULE", view: "inspector", subMode: "matchreplace" },
+      { id: "insp-audit", label: "Passive Audit", badge: "AUDIT", view: "inspector", subMode: "audit" },
       { id: "insp-repeater", label: "Repeater", badge: "HTTP", view: "inspector", subMode: "repeater" },
-      { id: "insp-decoder", label: "Decoder", badge: "ENC", view: "inspector", subMode: "decoder" },
-      { id: "insp-comparer", label: "Comparer", badge: "DIFF", view: "inspector", subMode: "comparer" },
-      { id: "insp-sequencer", label: "Token Analyzer", badge: "BITS", view: "inspector", subMode: "sequencer" },
+      { id: "insp-decoder", label: "Decoder / Hasher", badge: "ENC", view: "inspector", subMode: "decoder" },
+      { id: "insp-comparer", label: "Comparer (Diff)", badge: "DIFF", view: "inspector", subMode: "comparer" },
+      { id: "insp-sequencer", label: "Token Sequencer", badge: "BITS", view: "inspector", subMode: "sequencer" },
+      { id: "insp-logger", label: "Event & Traffic Logger", badge: "LOG", view: "inspector", subMode: "logger" },
+      { id: "insp-organizer", label: "Organizer", badge: "NOTES", view: "inspector", subMode: "organizer" },
+      { id: "insp-rules", label: "Custom Passive Rules", badge: "REGEX", view: "inspector", subMode: "rules" },
     ],
   },
   {
@@ -233,16 +246,25 @@ function formatTitle(
   if (view === "gold" && subMode) {
     return subMode === "url" ? "URL Crawl" : "Traffic Model";
   }
-  if (view === "inspector" && subMode) {
+  if (view === "inspector") {
     const names: Record<string, string> = {
+      dashboard: "Inspector Dashboard",
+      target: "Target & Scope",
+      sitemap: "Target & Scope",
+      intercept: "Proxy Intercept",
       history: "HTTP History",
-      sitemap: "Site Map",
+      websockets: "WebSockets",
+      matchreplace: "Match & Replace",
+      audit: "Passive Audit",
       repeater: "Repeater",
       decoder: "Decoder",
       comparer: "Comparer",
-      sequencer: "Token Analyzer",
+      sequencer: "Sequencer",
+      logger: "Logger",
+      organizer: "Organizer",
+      rules: "Passive Rules",
     };
-    return names[subMode] ?? "Web Inspector";
+    return (subMode && names[subMode]) || "Web Proxy & Inspector";
   }
   const mod = SHOWCASE_MODULES.find((m) => m.id === view);
   return mod?.name ?? "RedLoop";
@@ -384,6 +406,15 @@ export function SecBrowserShell() {
 
     const unsubHttp = bridge.onHttpHistory((ev) => {
       pushHttpHistory(ev);
+      ingestHttpEventForPassiveAudit(ev);
+    });
+
+    const unsubIntercept = bridge.onInterceptRequest((req) => {
+      pushInterceptRequest(req);
+    });
+
+    const unsubWs = bridge.onWebSocketEvent((ev) => {
+      pushWsEvent(ev);
     });
 
     const unsubNewTab = bridge.onOpenNewTab((req) => {
@@ -415,6 +446,8 @@ export function SecBrowserShell() {
       unsubPerms();
       unsubDownload();
       unsubHttp();
+      unsubIntercept();
+      unsubWs();
       unsubNewTab();
     };
   }, []);
@@ -532,12 +565,64 @@ export function SecBrowserShell() {
     [activeTab.id, activeTab.isolated, navigateTab],
   );
 
+  const syncInspectorRoute = (subMode?: string | null, target?: string) => {
+    const s = (subMode || "dashboard").toLowerCase();
+    if (s === "target" || s === "sitemap" || s === "scope") {
+      setInspectorNavigation("target");
+    } else if (s === "intercept") {
+      setInspectorNavigation("proxy", "intercept");
+    } else if (s === "history") {
+      setInspectorNavigation("proxy", "history");
+    } else if (s === "websockets") {
+      setInspectorNavigation("proxy", "websockets");
+    } else if (s === "matchreplace") {
+      setInspectorNavigation("proxy", "rules");
+    } else if (s === "audit") {
+      setInspectorNavigation("audit");
+    } else if (s === "repeater") {
+      if (target) {
+        sendItemToRepeater({ method: "GET", url: target });
+      } else {
+        setInspectorNavigation("repeater");
+      }
+    } else if (s === "decoder") {
+      setInspectorNavigation("decoder");
+    } else if (s === "comparer") {
+      setInspectorNavigation("comparer");
+    } else if (s === "sequencer") {
+      setInspectorNavigation("sequencer");
+    } else if (s === "logger") {
+      setInspectorNavigation("logger");
+    } else if (s === "organizer") {
+      setInspectorNavigation("organizer");
+    } else if (s === "rules") {
+      setInspectorNavigation("rules");
+    } else {
+      setInspectorNavigation("dashboard");
+    }
+  };
+
   const openOrSwitchView = (
     view: AppView,
     opts?: { subMode?: string | null; target?: string; newTab?: boolean },
   ) => {
     const forceNewTab = opts?.newTab ?? false;
     const requestedSubMode = opts?.subMode ?? null;
+
+    if (view === "inspector") {
+      syncInspectorRoute(requestedSubMode, opts?.target);
+      const existingInsp = !forceNewTab
+        ? tabs.find((t) => t.view === "inspector")
+        : undefined;
+      if (existingInsp) {
+        setActiveTabId(existingInsp.id);
+        setOmniboxText(formatTabUri(existingInsp));
+        setToolsDrawerOpen(false);
+        setAuditPopoverOpen(false);
+        return;
+      }
+    }
+
     const existing =
       !forceNewTab && !opts?.target
         ? tabs.find(
@@ -646,6 +731,9 @@ export function SecBrowserShell() {
     const snap = h.stack[nextIdx];
     setHistoryByTab((prev) => ({ ...prev, [activeTab.id]: { ...h, idx: nextIdx } }));
     navigateTab(activeTab.id, snap, false);
+    if (snap.view === "web" && snap.url && bridge && snap.url !== activeTab.url) {
+      bridge.navigateTab(activeTab.id, snap.url, Boolean(activeTab.isolated));
+    }
   };
 
   const goForward = () => {
@@ -660,6 +748,9 @@ export function SecBrowserShell() {
     const snap = h.stack[nextIdx];
     setHistoryByTab((prev) => ({ ...prev, [activeTab.id]: { ...h, idx: nextIdx } }));
     navigateTab(activeTab.id, snap, false);
+    if (snap.view === "web" && snap.url && bridge) {
+      bridge.navigateTab(activeTab.id, snap.url, Boolean(activeTab.isolated));
+    }
   };
 
   const reloadActiveTab = () => {
@@ -693,14 +784,19 @@ export function SecBrowserShell() {
         mod === "inspector" ||
         mod === "gpt"
       ) {
+        if (mod === "inspector") {
+          syncInspectorRoute(subMode);
+        }
         navigateTab(activeTab.id, { view: mod, subMode });
         return;
       }
     }
     // Direct URL or bare domain opens cleanly without hiding the RedLoop browser bar
+    const bareMatch = /^[A-Za-z0-9.-]+\.([A-Za-z]{2,})(?::\d{2,5})?(?:\/.*)?$/.exec(q);
+    const nonDomainExts = /^(py|js|ts|tsx|jsx|json|yaml|yml|md|txt|csv|log|pdf|png|jpg|jpeg|gif|svg|css|html|xml|env|lock|toml|ini|sh|bat|ps1|exe|dmg)$/i;
     const looksLikeUrl =
       /^https?:\/\//i.test(q) ||
-      (/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:\/.*)?$/.test(q) && !q.includes(" "));
+      (Boolean(bareMatch) && !nonDomainExts.test(bareMatch![1]) && !q.includes(" "));
     if (looksLikeUrl) {
       const fullUrl = /^https?:\/\//i.test(q) ? q : `https://${q}`;
       openExternalUrlInTab(fullUrl);
@@ -866,8 +962,9 @@ export function SecBrowserShell() {
           actor: ev.actor,
           method: ev.method,
           path: ev.path,
+          url: ev.url,
           status: ev.status,
-          note: `${ev.resourceType}; ${ev.note}`.trim(),
+          note: ev.note ? `${ev.resourceType}; ${ev.note}` : ev.resourceType,
         }),
       )
       .join("\n");
@@ -876,14 +973,14 @@ export function SecBrowserShell() {
   };
 
   const curHist = historyByTab[activeTab.id];
-  const canBack =
-    activeTab.view === "web"
-      ? Boolean(activeTab.canGoBack)
-      : Boolean(curHist && curHist.idx > 0);
-  const canForward =
-    activeTab.view === "web"
-      ? Boolean(activeTab.canGoForward)
-      : Boolean(curHist && curHist.idx < curHist.stack.length - 1);
+  const canBack = Boolean(
+    (activeTab.view === "web" && activeTab.canGoBack) ||
+      (curHist && curHist.idx > 0),
+  );
+  const canForward = Boolean(
+    (activeTab.view === "web" && activeTab.canGoForward) ||
+      (curHist && curHist.idx < curHist.stack.length - 1),
+  );
 
   const matchingQuickTools = useMemo(() => {
     const q = omniboxText.trim().toLowerCase();
@@ -894,7 +991,7 @@ export function SecBrowserShell() {
   }, [omniboxText]);
 
   return (
-    <div className="min-h-screen flex flex-col text-zinc-200">
+    <div className="min-h-screen flex flex-col text-zinc-200 overflow-x-hidden">
       {/* ==================== CHROME-MINIMAL 2-ROW TOP FRAME ==================== */}
       <header
         ref={headerRef}
@@ -948,17 +1045,17 @@ export function SecBrowserShell() {
           <button
             type="button"
             onClick={() => addNewTab(false)}
-            className="h-7 w-7 mb-0.5 rounded-full hover:bg-zinc-800/80 text-zinc-400 hover:text-white flex items-center justify-center text-sm flex-shrink-0 transition-colors"
+            className="h-5 px-1.5 mb-1.5 ml-0.5 rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/35 hover:border-red-400/70 text-red-300/90 hover:text-red-200 flex items-center justify-center text-[9.5px] font-mono font-medium leading-none flex-shrink-0 transition-colors whitespace-nowrap"
             title="New Tab"
           >
-            +
+            + NT
           </button>
 
           {isDesktop && (
             <button
               type="button"
               onClick={() => addNewTab(true)}
-              className="h-7 px-2 mb-0.5 rounded-full hover:bg-amber-500/15 border border-transparent hover:border-amber-500/40 text-amber-300/80 hover:text-amber-200 flex items-center justify-center text-[10px] font-mono flex-shrink-0 transition-colors"
+              className="h-5 px-1.5 mb-1.5 rounded-md bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/35 hover:border-amber-400/70 text-amber-300/90 hover:text-amber-200 flex items-center justify-center text-[9.5px] font-mono font-medium leading-none flex-shrink-0 transition-colors whitespace-nowrap"
               title="New Isolated Ephemeral Sandbox Tab (zero shared cookies or storage)"
             >
               + ISO
@@ -967,7 +1064,7 @@ export function SecBrowserShell() {
         </div>
 
         {/* ROW 2: Symmetric Browser Toolbar */}
-        <div className="flex md:grid md:grid-cols-[1fr_minmax(0,640px)_1fr] items-center gap-2.5 px-3 py-1.5 bg-[#150c10]">
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#150c10] w-full">
           {/* Left: Tools Button + Nav Arrows */}
           <div className="flex items-center gap-1 flex-shrink-0">
             <button
@@ -1049,7 +1146,7 @@ export function SecBrowserShell() {
           </div>
 
           {/* CENTER OMNIBOX + LIVE HEADER SECURITY BADGE */}
-          <div className="relative flex-1 w-full">
+          <div className="relative flex-1 min-w-[160px] max-w-[580px] mx-auto">
             <form
               onSubmit={handleOmniboxSubmit}
               className="flex items-center h-8 rounded-full bg-zinc-950/90 border border-zinc-800 hover:border-red-900/60 focus-within:border-red-500/75 px-3 gap-2 transition-colors"
@@ -1410,35 +1507,48 @@ export function SecBrowserShell() {
                     </div>
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={toggleLiveCapture}
-                  className={[
-                    "inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full text-[11px] font-mono border transition-colors",
-                    captureEnabled
-                      ? "border-red-500/70 bg-red-500/20 text-red-200"
-                      : "border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200",
-                  ].join(" ")}
-                  title="Toggle live HTTP traffic capture into Traffic Analyzer"
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      captureEnabled ? "bg-red-500 animate-pulse" : "bg-zinc-600"
-                    }`}
-                  />
-                  <span>{captureEnabled ? "REC" : "Capture"}</span>
-                </button>
-
-                {capturedTraffic.length > 0 && (
+                <div className="inline-flex items-center gap-1 flex-shrink-0">
                   <button
                     type="button"
-                    onClick={sendCapturedTrafficToAnalyzer}
-                    className="px-2.5 h-7 rounded-full border border-amber-500/50 bg-amber-500/15 text-[11px] font-mono text-amber-200 hover:bg-amber-500/25 transition-colors"
-                    title="Send captured live HTTP requests straight into Traffic Analyzer"
+                    onClick={toggleLiveCapture}
+                    className={[
+                      "inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full text-[11px] font-mono border transition-colors whitespace-nowrap",
+                      captureEnabled
+                        ? "border-red-500/70 bg-red-500/20 text-red-200"
+                        : "border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200",
+                    ].join(" ")}
+                    title="Toggle live HTTP traffic capture into Traffic Analyzer"
                   >
-                    Analyze ({capturedTraffic.length})
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full flex-shrink-0 ${
+                        captureEnabled ? "bg-red-500 animate-pulse" : "bg-zinc-600"
+                      }`}
+                    />
+                    <span>{captureEnabled ? "REC" : "Capture"}</span>
                   </button>
-                )}
+
+                  {capturedTraffic.length > 0 && (
+                    <div className="inline-flex items-center h-7 rounded-full border border-amber-500/50 bg-amber-500/15 overflow-hidden whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={sendCapturedTrafficToAnalyzer}
+                        className="px-2.5 h-full text-[11px] font-mono text-amber-200 hover:bg-amber-500/25 transition-colors"
+                        title="Send captured live HTTP requests straight into Traffic Analyzer"
+                      >
+                        Analyze ({capturedTraffic.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCapturedTraffic([])}
+                        className="px-1.5 h-full border-l border-amber-500/30 text-[11px] font-mono text-amber-300/80 hover:text-white hover:bg-amber-500/25 transition-colors"
+                        title="Clear captured traffic counter"
+                        aria-label="Clear captured traffic"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <button
                   type="button"
@@ -1566,7 +1676,7 @@ export function SecBrowserShell() {
       )}
 
       {/* ==================== BROWSER VIEWPORT ==================== */}
-      <main className="flex-1 w-full">
+      <main className="flex-1 min-w-0 w-full">
         {tabs.map((tab) => {
           const isVisible = tab.id === activeTab.id;
           return (
@@ -1629,9 +1739,13 @@ export function SecBrowserShell() {
 
               {tab.view === "inspector" && (
                 <WebInspector
-                  initialTab={(tab.subMode as InspectorTab | undefined) ?? "history"}
-                  initialTarget={tab.target ?? ""}
-                  onOpenTool={(view, opts) => openOrSwitchView(view, opts)}
+                  onLaunchTool={(subMode, seed) => {
+                    if (subMode === "shield-url") {
+                      openOrSwitchView("shield", { subMode: "url", target: seed });
+                    } else if (subMode === "gold-url") {
+                      openOrSwitchView("gold", { subMode: "url", target: seed });
+                    }
+                  }}
                 />
               )}
 

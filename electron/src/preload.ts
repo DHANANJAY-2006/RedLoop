@@ -81,6 +81,37 @@ export type DesktopShieldSettings = {
   uaProfile: "default" | "hardened" | "mobile";
 };
 
+export type DesktopMatchReplaceRule = {
+  id: string;
+  enabled: boolean;
+  phase: "request-header" | "response-header" | "url";
+  headerName?: string;
+  match: string;
+  replace: string;
+  isRegex?: boolean;
+};
+
+export type DesktopInterceptRequest = {
+  requestId: string;
+  tabId: string;
+  ts: string;
+  method: string;
+  url: string;
+  resourceType: string;
+  headers: Record<string, string>;
+};
+
+export type DesktopWebSocketEvent = {
+  id: string;
+  tabId: string;
+  ts: string;
+  url: string;
+  host: string;
+  phase: "handshake" | "connected" | "error";
+  status: number;
+  headers: Record<string, string>;
+};
+
 const api = {
   isDesktop: true,
   navigateTab: (tabId: string, url: string, isolated = false) =>
@@ -108,6 +139,19 @@ const api = {
     ipcRenderer.invoke("browser:inspect-cookies", { tabId, url }),
   clearSiteData: (tabId: string, url: string) =>
     ipcRenderer.invoke("browser:clear-site-data", { tabId, url }),
+  setIntercept: (args: {
+    enabled: boolean;
+    allResources?: boolean;
+    scopeHosts?: string[];
+  }) => ipcRenderer.invoke("browser:set-intercept", args),
+  resolveIntercept: (args: {
+    requestId: string;
+    action: "forward" | "drop";
+    headers?: Record<string, string>;
+  }) => ipcRenderer.invoke("browser:intercept-resolve", args),
+  forwardAllIntercepts: () => ipcRenderer.invoke("browser:intercept-forward-all"),
+  setMatchReplaceRules: (rules: DesktopMatchReplaceRule[]) =>
+    ipcRenderer.invoke("browser:set-match-replace", { rules }),
 
   onTabState: (cb: (ev: DesktopTabStateEvent) => void) => {
     const handler = (_: unknown, ev: DesktopTabStateEvent) => cb(ev);
@@ -148,6 +192,16 @@ const api = {
     const handler = (_: unknown, ev: DesktopHttpHistoryEvent) => cb(ev);
     ipcRenderer.on("redloop:http-history", handler);
     return () => ipcRenderer.removeListener("redloop:http-history", handler);
+  },
+  onInterceptRequest: (cb: (ev: DesktopInterceptRequest) => void) => {
+    const handler = (_: unknown, ev: DesktopInterceptRequest) => cb(ev);
+    ipcRenderer.on("redloop:intercept-request", handler);
+    return () => ipcRenderer.removeListener("redloop:intercept-request", handler);
+  },
+  onWebSocketEvent: (cb: (ev: DesktopWebSocketEvent) => void) => {
+    const handler = (_: unknown, ev: DesktopWebSocketEvent) => cb(ev);
+    ipcRenderer.on("redloop:ws-event", handler);
+    return () => ipcRenderer.removeListener("redloop:ws-event", handler);
   },
 };
 

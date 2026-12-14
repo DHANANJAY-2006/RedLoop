@@ -23,7 +23,12 @@ from forensics import (
     generate_forensic_report,
 )
 from gold import analyze_gold_session
-from inspector import analyze_token_entropy, repeat_http_request
+from inspector import (
+    analyze_token_entropy,
+    audit_passive_response,
+    parse_curl_command,
+    repeat_http_request,
+)
 from logs import log_buffer
 from orchestrator import run_campaign
 from shield import (
@@ -295,6 +300,7 @@ class InspectorRepeatRequest(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     body: str | None = Field(None, max_length=200_000)
     follow_redirects: bool = False
+    custom_rules: list[dict[str, str]] = Field(default_factory=list, max_length=50)
 
 
 @app.post("/api/inspector/repeat")
@@ -306,10 +312,42 @@ async def inspector_repeat(payload: InspectorRepeatRequest) -> JSONResponse:
             headers=payload.headers,
             body=payload.body,
             follow_redirects=payload.follow_redirects,
+            custom_rules=payload.custom_rules,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(result)
+
+
+class InspectorAuditRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=4000)
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: str = Field("", max_length=200_000)
+    custom_rules: list[dict[str, str]] = Field(default_factory=list, max_length=50)
+
+
+@app.post("/api/inspector/audit")
+async def inspector_audit(payload: InspectorAuditRequest) -> JSONResponse:
+    notes = audit_passive_response(
+        url=payload.url,
+        headers=payload.headers,
+        body=payload.body,
+        custom_rules=payload.custom_rules,
+    )
+    return JSONResponse({"notes": notes})
+
+
+class InspectorCurlRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=40_000)
+
+
+@app.post("/api/inspector/parse-curl")
+async def inspector_parse_curl(payload: InspectorCurlRequest) -> JSONResponse:
+    try:
+        parsed = parse_curl_command(payload.command)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(parsed)
 
 
 class InspectorEntropyRequest(BaseModel):

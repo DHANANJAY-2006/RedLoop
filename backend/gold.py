@@ -581,14 +581,9 @@ async def analyze_gold_session(
     sanitized_events: list[dict[str, Any]] = []
 
     for idx, item in enumerate(raw_items, start=1):
+        redacted_before = sum(redaction_stats.values())
         clean_item = _sanitize_obj(item, redaction_stats)
-        raw_text_check = json.dumps(item)
-        raw_had_leak = bool(
-            EMAIL_RE.search(raw_text_check)
-            or BEARER_RE.search(raw_text_check)
-            or JWT_RE.search(raw_text_check)
-            or SENSITIVE_KEY_RE.search(raw_text_check)
-        )
+        raw_had_leak = sum(redaction_stats.values()) > redacted_before
         path = str(clean_item.get("path") or "/")
         norm_res = _normalize_resource(path)
         role = _infer_role_from_signals(

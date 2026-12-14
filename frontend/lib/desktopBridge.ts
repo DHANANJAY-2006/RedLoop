@@ -59,6 +59,37 @@ export type DesktopShieldSettings = {
   uaProfile: "default" | "hardened" | "mobile";
 };
 
+export type DesktopMatchReplaceRule = {
+  id: string;
+  enabled: boolean;
+  phase: "request-header" | "response-header" | "url";
+  headerName?: string;
+  match: string;
+  replace: string;
+  isRegex?: boolean;
+};
+
+export type DesktopInterceptRequest = {
+  requestId: string;
+  tabId: string;
+  ts: string;
+  method: string;
+  url: string;
+  resourceType: string;
+  headers: Record<string, string>;
+};
+
+export type DesktopWebSocketEvent = {
+  id: string;
+  tabId: string;
+  ts: string;
+  url: string;
+  host: string;
+  phase: "handshake" | "connected" | "error";
+  status: number;
+  headers: Record<string, string>;
+};
+
 export type DesktopBridge = {
   isDesktop: boolean;
   navigateTab: (tabId: string, url: string, isolated?: boolean) => Promise<{ ok: boolean; error?: string }>;
@@ -84,6 +115,18 @@ export type DesktopBridge = {
   ) => Promise<{ ok: boolean; mode: string }>;
   inspectCookies: (tabId: string, url: string) => Promise<DesktopCookieSummary>;
   clearSiteData: (tabId: string, url: string) => Promise<{ ok: boolean }>;
+  setIntercept: (args: {
+    enabled: boolean;
+    allResources?: boolean;
+    scopeHosts?: string[];
+  }) => Promise<{ ok: boolean; interceptEnabled: boolean; interceptAllResources: boolean; pending: number }>;
+  resolveIntercept: (args: {
+    requestId: string;
+    action: "forward" | "drop";
+    headers?: Record<string, string>;
+  }) => Promise<{ ok: boolean; pending?: number; reason?: string }>;
+  forwardAllIntercepts: () => Promise<{ ok: boolean; pending: number }>;
+  setMatchReplaceRules: (rules: DesktopMatchReplaceRule[]) => Promise<{ ok: boolean; count: number }>;
   onTabState: (cb: (ev: DesktopTabStateEvent) => void) => () => void;
   onPageAudit: (cb: (ev: DesktopPageAuditEvent) => void) => () => void;
   onTrafficEvent: (cb: (ev: DesktopTrafficEvent) => void) => () => void;
@@ -92,6 +135,8 @@ export type DesktopBridge = {
   onBlockedPermission: (cb: (info: { permission: string; count: number }) => void) => () => void;
   onDownloadEvent: (cb: (ev: DesktopDownloadEvent) => void) => () => void;
   onHttpHistory: (cb: (ev: DesktopHttpHistoryEvent) => void) => () => void;
+  onInterceptRequest: (cb: (ev: DesktopInterceptRequest) => void) => () => void;
+  onWebSocketEvent: (cb: (ev: DesktopWebSocketEvent) => void) => () => void;
 };
 
 export function getDesktopBridge(): DesktopBridge | null {

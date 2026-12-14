@@ -55,9 +55,11 @@ type SiteTabRecord = {
 
 const DEFAULT_HEADER_HEIGHT = 86;
 const REPO_ROOT = path.resolve(__dirname, "../..");
-const STATIC_UI_DIR = app.isPackaged
-  ? path.join(process.resourcesPath, "ui")
-  : path.join(REPO_ROOT, "frontend", "out");
+const PACKAGED_UI_DIR = path.join(process.resourcesPath, "ui");
+const STATIC_UI_DIR =
+  app.isPackaged && fs.existsSync(PACKAGED_UI_DIR)
+    ? PACKAGED_UI_DIR
+    : path.join(REPO_ROOT, "frontend", "out");
 const BACKEND_DIR = path.join(REPO_ROOT, "backend");
 const DEV_UI_URL = (process.env.REDLOOP_UI_URL || "").trim();
 
@@ -133,10 +135,116 @@ let stripReferer = true;
 let uaProfile: "default" | "hardened" | "mobile" = "default";
 let activeProxyConfig: Electron.ProxyConfig = { mode: "direct" };
 
+type MatchReplaceRule = {
+  id: string;
+  enabled: boolean;
+  phase: "request-header" | "response-header" | "url";
+  headerName?: string;
+  match: string;
+  replace: string;
+  isRegex?: boolean;
+};
+
+type InterceptHolder = {
+  requestId: string;
+  url: string;
+  reqHeaders: Record<string, string | string[]>;
+  callback: (resp: { cancel?: boolean; requestHeaders?: Record<string, string | string[]> }) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+let interceptEnabled = false;
+let interceptAllResources = false;
+let interceptScopeHosts: string[] = [];
+let matchReplaceRules: MatchReplaceRule[] = [];
+const interceptHolders = new Map<string, InterceptHolder>();
+const interceptedSeenIds = new Set<number>();
+
 let blockedTrackerCount = 0;
 let blockedPermissionCount = 0;
 let trafficSeq = 1;
+let wsSeq = 1;
 let embeddedBackendProc: ChildProcess | null = null;
+
+function isInternalAppOrBackendUrl(rawUrl: string): boolean {
+  return (
+    rawUrl.startsWith("app://") ||
+    rawUrl.startsWith("devtools://") ||
+    rawUrl.startsWith("http://127.0.0.1:8080") ||
+    rawUrl.startsWith("http://localhost:8080")
+  );
+}
+
+function matchesInterceptScope(rawUrl: string): boolean {
+  if (interceptScopeHosts.length === 0) return true;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return interceptScopeHosts.some((s) => {
+      const clean = s.trim().toLowerCase();
+      return clean ? host === clean || host.endsWith(`.${clean}`) : false;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function applyMatchReplaceText(input: string, rule: MatchReplaceRule): string {
+  if (!rule.match) return input;
+  if (rule.isRegex) {
+    try {
+      const rx = new RegExp(rule.match, "gi");
+      return input.replace(rx, rule.replace);
+    } catch {
+      return input;
+    }
+  }
+  return input.split(rule.match).join(rule.replace);
+}
+
+function applyHeaderRules(
+  headers: Record<string, string | string[]>,
+  phase: "request-header" | "response-header",
+): Record<string, string | string[]> {
+  const active = matchReplaceRules.filter((r) => r.enabled && r.phase === phase);
+  if (active.length === 0) return headers;
+  const next: Record<string, string | string[]> = { ...headers };
+  for (const rule of active) {
+    const hName = (rule.headerName || "").trim();
+    if (hName) {
+      const existingKey = Object.keys(next).find((k) => k.toLowerCase() === hName.toLowerCase());
+      if (!rule.match) {
+        if (rule.replace === "") {
+          if (existingKey) delete next[existingKey];
+        } else {
+          next[existingKey || hName] = rule.replace;
+        }
+      } else if (existingKey) {
+        const currentVal = Array.isArray(next[existingKey])
+          ? (next[existingKey] as string[]).join(", ")
+          : String(next[existingKey]);
+        next[existingKey] = applyMatchReplaceText(currentVal, rule);
+      }
+    } else if (rule.match) {
+      for (const k of Object.keys(next)) {
+        const val = Array.isArray(next[k]) ? (next[k] as string[]).join(", ") : String(next[k]);
+        next[k] = applyMatchReplaceText(val, rule);
+      }
+    }
+  }
+  return next;
+}
+
+function flushAllIntercepts() {
+  for (const [id, holder] of interceptHolders.entries()) {
+    clearTimeout(holder.timer);
+    interceptHolders.delete(id);
+    try {
+      holder.callback({ cancel: false, requestHeaders: holder.reqHeaders });
+    } catch {
+      // Ignore already resolved
+    }
+  }
+}
 
 const siteTabs = new Map<string, SiteTabRecord>();
 const hookedPartitions = new Set<string>();
@@ -300,7 +408,7 @@ function sanitizeHeadersForCapture(headers: Record<string, string | string[]>): 
   for (const [k, v] of Object.entries(headers)) {
     const kl = k.toLowerCase();
     if (kl === "set-cookie" || kl === "cookie" || kl === "authorization") {
-      notes.push(`${k}=[REDACTED]`);
+      notes.push("auth-hdr-stripped");
     } else if (safeKeys.includes(kl)) {
       const val = Array.isArray(v) ? v[0] : v;
       notes.push(`${k}=${String(val).slice(0, 80)}`);
@@ -404,7 +512,7 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
     callback(allowed);
   });
 
-  // 2. Tracker blocking + HTTPS-Only upgrade on outbound web requests
+  // 2. Tracker blocking + Match&Replace URL rewrite + HTTPS-Only upgrade on outbound web requests
   ses.webRequest.onBeforeRequest((details, callback) => {
     if (
       blockTrackers &&
@@ -420,6 +528,20 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
       return;
     }
 
+    if (!isInternalAppOrBackendUrl(details.url) && (details.url.startsWith("http://") || details.url.startsWith("https://"))) {
+      for (const rule of matchReplaceRules) {
+        if (!rule.enabled || rule.phase !== "url" || !rule.match) continue;
+        const rewritten = applyMatchReplaceText(details.url, rule);
+        if (
+          rewritten !== details.url &&
+          (rewritten.startsWith("http://") || rewritten.startsWith("https://"))
+        ) {
+          callback({ redirectURL: rewritten });
+          return;
+        }
+      }
+    }
+
     if (
       httpsOnly &&
       details.resourceType === "mainFrame" &&
@@ -433,9 +555,9 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
     callback({ cancel: false });
   });
 
-  // 3. Telemetry & Cross-Origin Referrer Stripping + User-Agent Profile
+  // 3. Telemetry & Referrer Stripping + UA Profile + Request Match&Replace + Live Proxy Intercept + WS handshake logging
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
-    const reqHeaders = { ...details.requestHeaders };
+    let reqHeaders: Record<string, string | string[]> = { ...details.requestHeaders };
 
     // Remove Chrome telemetry header
     delete reqHeaders["X-Client-Data"];
@@ -458,7 +580,100 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
       reqHeaders["User-Agent"] = customUa;
     }
 
-    if (details.url.startsWith("http://") || details.url.startsWith("https://")) {
+    if (!isInternalAppOrBackendUrl(details.url)) {
+      reqHeaders = applyHeaderRules(reqHeaders, "request-header");
+    }
+
+    // Log WebSocket upgrade/handshake attempts
+    if (
+      (details.url.startsWith("ws://") ||
+        details.url.startsWith("wss://") ||
+        details.resourceType === "webSocket") &&
+      shellView &&
+      !shellView.webContents.isDestroyed()
+    ) {
+      let host = "";
+      try {
+        host = new URL(details.url).host;
+      } catch {
+        host = details.url;
+      }
+      shellView.webContents.send("redloop:ws-event", {
+        id: `ws-${wsSeq++}`,
+        tabId: tabIdForPartition || findTabIdByWebContentsId(details.webContentsId) || activeTabId || "tab-1",
+        ts: new Date().toISOString(),
+        url: details.url,
+        host,
+        phase: "handshake",
+        status: 101,
+        headers: sanitizeHeaderMap(reqHeaders),
+      });
+    }
+
+    const isHttpTarget = details.url.startsWith("http://") || details.url.startsWith("https://");
+    const shouldHoldForIntercept =
+      interceptEnabled &&
+      isHttpTarget &&
+      !isInternalAppOrBackendUrl(details.url) &&
+      !interceptedSeenIds.has(details.id) &&
+      (interceptAllResources ||
+        details.resourceType === "mainFrame" ||
+        details.resourceType === "subFrame" ||
+        details.resourceType === "xhr") &&
+      matchesInterceptScope(details.url);
+
+    if (shouldHoldForIntercept && shellView && !shellView.webContents.isDestroyed()) {
+      interceptedSeenIds.add(details.id);
+      if (interceptedSeenIds.size > 1500) interceptedSeenIds.clear();
+      const requestId = `int-${details.id}-${Date.now()}`;
+      const resolvedTabId =
+        tabIdForPartition ||
+        findTabIdByWebContentsId(details.webContentsId) ||
+        activeTabId ||
+        "tab-1";
+      const headerRecord: Record<string, string> = {};
+      for (const [k, v] of Object.entries(reqHeaders)) {
+        headerRecord[k] = Array.isArray(v) ? v.join(", ") : String(v);
+      }
+
+      const timer = setTimeout(() => {
+        const h = interceptHolders.get(requestId);
+        if (h) {
+          interceptHolders.delete(requestId);
+          h.callback({ cancel: false, requestHeaders: h.reqHeaders });
+        }
+      }, 120_000);
+
+      interceptHolders.set(requestId, {
+        requestId,
+        url: details.url,
+        reqHeaders,
+        callback: (resp) => {
+          if (!resp.cancel && isHttpTarget) {
+            if (pendingReqMeta.size > 600) pendingReqMeta.clear();
+            pendingReqMeta.set(details.id, {
+              startMs: Date.now(),
+              requestHeaders: sanitizeHeaderMap(resp.requestHeaders || reqHeaders),
+            });
+          }
+          callback(resp);
+        },
+        timer,
+      });
+
+      shellView.webContents.send("redloop:intercept-request", {
+        requestId,
+        tabId: resolvedTabId,
+        ts: new Date().toISOString(),
+        method: details.method || "GET",
+        url: details.url,
+        resourceType: details.resourceType,
+        headers: headerRecord,
+      });
+      return;
+    }
+
+    if (isHttpTarget) {
       if (pendingReqMeta.size > 600) {
         pendingReqMeta.clear();
       }
@@ -469,6 +684,20 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
     }
 
     callback({ requestHeaders: reqHeaders });
+  });
+
+  // 3b. Match & Replace Response Header Rules
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    if (
+      !isInternalAppOrBackendUrl(details.url) &&
+      details.responseHeaders &&
+      matchReplaceRules.some((r) => r.enabled && r.phase === "response-header")
+    ) {
+      const updated = applyHeaderRules(details.responseHeaders, "response-header");
+      callback({ responseHeaders: updated });
+      return;
+    }
+    callback({ cancel: false });
   });
 
   // 4. Header Audit, Passive HTTP History & Live Traffic Capture
@@ -542,7 +771,7 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
           ts: new Date().toISOString(),
           method: details.method || "GET",
           url: details.url,
-          path: parsedPath,
+          path: host ? `${host}${parsedPath}` : parsedPath,
           status: details.statusCode,
           resourceType: details.resourceType,
           role: partition.includes("iso") ? "isolated_session" : "browser_user",
@@ -938,6 +1167,76 @@ ipcMain.handle(
 );
 
 ipcMain.handle(
+  "browser:set-intercept",
+  (
+    _evt,
+    args: {
+      enabled: boolean;
+      allResources?: boolean;
+      scopeHosts?: string[];
+    },
+  ) => {
+    interceptEnabled = Boolean(args.enabled);
+    if (typeof args.allResources === "boolean") {
+      interceptAllResources = args.allResources;
+    }
+    if (Array.isArray(args.scopeHosts)) {
+      interceptScopeHosts = args.scopeHosts;
+    }
+    if (!interceptEnabled) {
+      flushAllIntercepts();
+    }
+    return {
+      ok: true,
+      interceptEnabled,
+      interceptAllResources,
+      pending: interceptHolders.size,
+    };
+  },
+);
+
+ipcMain.handle(
+  "browser:intercept-resolve",
+  (
+    _evt,
+    args: {
+      requestId: string;
+      action: "forward" | "drop";
+      headers?: Record<string, string>;
+    },
+  ) => {
+    const holder = interceptHolders.get(args.requestId);
+    if (!holder) {
+      return { ok: false, reason: "Request already resolved or timed out" };
+    }
+    clearTimeout(holder.timer);
+    interceptHolders.delete(args.requestId);
+    if (args.action === "drop") {
+      holder.callback({ cancel: true });
+    } else {
+      const nextHeaders: Record<string, string | string[]> = args.headers
+        ? { ...args.headers }
+        : holder.reqHeaders;
+      holder.callback({ cancel: false, requestHeaders: nextHeaders });
+    }
+    return { ok: true, pending: interceptHolders.size };
+  },
+);
+
+ipcMain.handle("browser:intercept-forward-all", () => {
+  flushAllIntercepts();
+  return { ok: true, pending: 0 };
+});
+
+ipcMain.handle(
+  "browser:set-match-replace",
+  (_evt, args: { rules: MatchReplaceRule[] }) => {
+    matchReplaceRules = Array.isArray(args.rules) ? args.rules.slice(0, 100) : [];
+    return { ok: true, count: matchReplaceRules.length };
+  },
+);
+
+ipcMain.handle(
   "browser:inspect-cookies",
   async (_evt, args: { tabId: string; url: string }) => {
     const rec = siteTabs.get(args.tabId);
@@ -988,6 +1287,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => {
+  flushAllIntercepts();
   if (embeddedBackendProc && !embeddedBackendProc.killed) {
     if (process.platform === "win32" && embeddedBackendProc.pid) {
       try {

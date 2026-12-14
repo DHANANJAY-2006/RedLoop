@@ -32,6 +32,44 @@ IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 HASH_RE = re.compile(r"^([a-fA-F0-9]{32}|[a-fA-F0-9]{64})$")
 REPO_RE = re.compile(r"^(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/.*)?$", re.I)
 
+NON_DOMAIN_EXTS = {
+    "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "md", "txt",
+    "csv", "log", "pdf", "png", "jpg", "jpeg", "gif", "svg", "css", "html",
+    "xml", "env", "lock", "toml", "ini", "sh", "bat", "ps1", "exe", "dmg",
+}
+
+ADULT_INTENT_RE = re.compile(
+    r"\b(?:porn|pornhub|xvideos|xnxx|xhamster|redtube|youporn|chaturbate|"
+    r"spankbang|stripchat|livejasmin|brazzers|onlyfans|hentai|rule34|nsfw|"
+    r"xxx|erotica|sex\s+videos?|adult\s+sites?|camgirl|nude\s+videos?)\b",
+    re.I,
+)
+
+ADULT_DOMAIN_RE = re.compile(
+    r"(?:pornhub|xvideos|xnxx|xhamster|redtube|youporn|tube8|xtube|"
+    r"chaturbate|spankbang|stripchat|livejasmin|bongacams|cam4|myfreecams|"
+    r"brazzers|bangbros|naughtyamerica|onlyfans|fansly|hentai|nhentai|"
+    r"rule34|e621|fapello|eporner|hqporner|txxx|upornia|motherless|xnnx|"
+    r"(?:^|[./])xxx(?:[./]|$))",
+    re.I,
+)
+
+STOPWORDS = {
+    "the", "a", "an", "and", "or", "in", "on", "at", "to", "for", "of",
+    "with", "by", "is", "are", "was", "were", "what", "how", "why", "when",
+    "where", "who", "which", "best", "top", "from", "into", "about",
+}
+
+TECH_INTENT_RE = re.compile(
+    r"\b(?:api|auth|bash|bug|cli|code|cve|css|db|dev|docker|error|exploit|"
+    r"fastapi|git|github|golang|hack|html|http|java|javascript|json|jwt|"
+    r"kali|kernel|kubernetes|linux|malware|mitre|nextjs|node|npm|oauth|"
+    r"osint|owasp|pentest|pip|postgres|python|react|rust|sast|sdk|security|"
+    r"shell|sigma|sql|sqli|ssh|ssrf|tls|typescript|ubuntu|vulnerability|"
+    r"webpack|windows|xss|yaml)\b",
+    re.I,
+)
+
 WEB_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -312,6 +350,8 @@ def _pick_best_official_url(urls: list[str]) -> str | None:
 def _unwrap_redirect_url(raw_href: str) -> str:
     """Decode indirect tracking query params into direct target HTTPS/HTTP URLs."""
     href = html.unescape(raw_href).strip()
+    if href.startswith("//"):
+        href = f"https:{href}"
     if "bing.com/ck/a" in href:
         u_param = (parse_qs(urlparse(href).query).get("u") or [""])[0]
         if u_param.startswith("a1") and len(u_param) > 2:
@@ -323,24 +363,91 @@ def _unwrap_redirect_url(raw_href: str) -> str:
                     return decoded
             except Exception:
                 pass
+    if "duckduckgo.com/l/" in href:
+        uddg = (parse_qs(urlparse(href).query).get("uddg") or [""])[0]
+        if uddg.startswith(("http://", "https://")):
+            return uddg
     return href
 
 
-async def _search_public_web(client: httpx.AsyncClient, query: str) -> list[dict[str, Any]]:
-    """Zero-key, zero-Docker live web search returning direct URLs, titles, and snippets."""
+def _query_tokens(query: str) -> list[str]:
+    raw_toks = [t for t in re.split(r"[^a-z0-9]+", query.lower()) if len(t) >= 2]
+    meaningful = [t for t in raw_toks if t not in STOPWORDS]
+    return meaningful or raw_toks
+
+
+def _is_adult_content(url: str, title: str, summary: str) -> bool:
+    try:
+        host = urlparse(url).netloc.lower()
+    except Exception:
+        host = ""
+    if ADULT_DOMAIN_RE.search(host) or ADULT_DOMAIN_RE.search(url):
+        return True
+    combined = f"{title} {summary}"
+    return bool(ADULT_INTENT_RE.search(combined))
+
+
+def _score_web_relevance(query: str, tokens: list[str], title: str, url: str, summary: str) -> int:
+    ql = query.lower().strip()
+    t_low = title.lower()
+    u_low = url.lower()
+    s_low = summary.lower()
+    try:
+        host = urlparse(url).netloc.lower()
+    except Exception:
+        host = ""
+
+    score = 0
+    if len(ql) >= 3:
+        if ql in t_low:
+            score += 12
+        if ql.replace(" ", "") in host:
+            score += 10
+        elif ql in s_low:
+            score += 5
+
+    matched_tokens = 0
+    for tok in tokens:
+        in_title = tok in t_low
+        in_host = tok in host or tok in u_low
+        in_sum = tok in s_low
+        if in_title or in_host or in_sum:
+            matched_tokens += 1
+        if in_title:
+            score += 5
+        if in_host:
+            score += 4
+        if in_sum:
+            score += 2
+
+    # Penalize results with zero token overlap completely so unrelated SEO/spam fallback is dropped
+    if tokens and matched_tokens == 0:
+        return 0
+    if tokens and matched_tokens == len(tokens):
+        score += 6
+    return score
+
+
+async def _fetch_bing_results(
+    client: httpx.AsyncClient, query: str, safe_mode: bool
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     try:
         r = await client.get(
             "https://www.bing.com/search",
-            params={"q": query, "count": 10},
-            headers={"User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9"},
+            params={"q": query, "count": 12, "adlt": "strict" if safe_mode else "off"},
+            headers={
+                "User-Agent": WEB_UA,
+                "Accept-Language": "en-US,en;q=0.9",
+                "Cookie": f"SRCHHPGUSR=ADLT={'STRICT' if safe_mode else 'OFF'}",
+            },
             follow_redirects=True,
             timeout=5.5,
         )
         if r.status_code != 200:
             return []
         blocks = re.findall(r'<li class="b_algo"[^>]*>(.*?)</li>', r.text, re.S)
-        for block in blocks[:8]:
+        for block in blocks[:10]:
             link_m = re.search(
                 r'<h2[^>]*>.*?<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
                 block,
@@ -349,7 +456,7 @@ async def _search_public_web(client: httpx.AsyncClient, query: str) -> list[dict
             if not link_m:
                 continue
             target_url = _unwrap_redirect_url(link_m.group(1))
-            if not target_url.startswith(("http://", "https://")):
+            if not target_url.startswith(("http://", "https://")) or "bing.com/ck/a" in target_url:
                 continue
             title = html.unescape(re.sub(r"<[^>]+>", "", link_m.group(2))).strip()
             snip_m = re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
@@ -372,6 +479,90 @@ async def _search_public_web(client: httpx.AsyncClient, query: str) -> list[dict
     except Exception:
         pass
     return out
+
+
+async def _fetch_ddg_html_results(
+    client: httpx.AsyncClient, query: str, safe_mode: bool
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    try:
+        r = await client.get(
+            "https://html.duckduckgo.com/html/",
+            params={"q": query, "kp": "1" if safe_mode else "-2"},
+            headers={"User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9"},
+            follow_redirects=True,
+            timeout=5.5,
+        )
+        if r.status_code != 200:
+            return []
+        links = re.findall(
+            r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+            r.text,
+            re.S,
+        )
+        snippets = re.findall(
+            r'<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>',
+            r.text,
+            re.S,
+        )
+        for idx, (raw_href, raw_title) in enumerate(links[:10]):
+            target_url = _unwrap_redirect_url(raw_href)
+            if not target_url.startswith(("http://", "https://")):
+                continue
+            title = html.unescape(re.sub(r"<[^>]+>", "", raw_title)).strip()
+            snip = (
+                html.unescape(re.sub(r"<[^>]+>", "", snippets[idx])).strip()
+                if idx < len(snippets)
+                else "Web search result."
+            )
+            if title:
+                out.append(
+                    {
+                        "kind": "web_article",
+                        "title": title,
+                        "breadcrumb": target_url,
+                        "badge": "Web",
+                        "summary": snip[:280],
+                        "url": target_url,
+                    }
+                )
+    except Exception:
+        pass
+    return out
+
+
+async def _search_public_web(
+    client: httpx.AsyncClient, query: str, *, allow_adult: bool = False
+) -> list[dict[str, Any]]:
+    """Multi-source zero-key web search with SafeSearch and relevance filtering."""
+    safe_mode = not allow_adult
+    bing_hits, ddg_hits = await asyncio.gather(
+        _fetch_bing_results(client, query, safe_mode),
+        _fetch_ddg_html_results(client, query, safe_mode),
+    )
+
+    tokens = _query_tokens(query)
+    scored: list[tuple[int, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for item in [*ddg_hits, *bing_hits]:
+        url = str(item.get("url") or "")
+        norm = url.rstrip("/").lower()
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+
+        title = str(item.get("title") or "")
+        summary = str(item.get("summary") or "")
+        if not allow_adult and _is_adult_content(url, title, summary):
+            continue
+
+        rel = _score_web_relevance(query, tokens, title, url, summary)
+        if rel <= 0:
+            continue
+        scored.append((rel, item))
+
+    scored.sort(key=lambda pair: -pair[0])
+    return [item for _, item in scored[:12]]
 
 
 async def _search_wiki_and_instant(
@@ -598,9 +789,11 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
     intent = "web_search"
 
     # 1. Direct URL / Domain / host:port -> Validate SSRF safety & return direct redirectUrl
+    bare_domain_m = re.fullmatch(r"[A-Za-z0-9.-]+\.([A-Za-z]{2,})(?::\d{2,5})?(?:/.*)?", q)
+    is_bare_domain = bool(bare_domain_m and bare_domain_m.group(1).lower() not in NON_DOMAIN_EXTS)
     if (
         q.startswith(("http://", "https://"))
-        or re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:/.*)?", q)
+        or is_bare_domain
         or re.fullmatch(r"[A-Za-z0-9.-]+:\d{2,5}(?:/.*)?", q)
     ) and "github.com/" not in q.lower():
         intent = "direct_redirect"
@@ -760,30 +953,66 @@ async def run_browser_search(raw_query: str) -> dict[str, Any]:
                         }
                     )
 
-    # 6. General & Cyber Web Search (parallel, zero-key, zero-Docker)
+    # 6. General & Cyber Web Search (parallel, zero-key, zero-Docker, SafeSearch-guarded)
     else:
+        allow_adult = bool(ADULT_INTENT_RE.search(q))
+        is_tech_query = bool(TECH_INTENT_RE.search(q))
+        tokens = _query_tokens(q)
         local_matches = _match_local_kb(q)
         async with httpx.AsyncClient(timeout=6.0) as client:
-            web_hits, (web_card, wiki_hits), comm_hits = await asyncio.gather(
-                _search_public_web(client, q),
+            tasks: list[Any] = [
+                _search_public_web(client, q, allow_adult=allow_adult),
                 _search_wiki_and_instant(client, q),
-                _search_tech_communities(client, q),
-            )
+            ]
+            if is_tech_query:
+                tasks.append(_search_tech_communities(client, q))
+            gathered = await asyncio.gather(*tasks)
+            web_hits = gathered[0]
+            web_card, wiki_hits = gathered[1]
+            comm_hits = gathered[2] if is_tech_query else []
 
-        official = [x for x in wiki_hits if x["kind"] == "web_official"]
-        articles = [x for x in wiki_hits if x["kind"] != "web_official"]
+        # Filter wiki / official hits against adult spam & weak fuzzy mismatches
+        filtered_wiki: list[dict[str, Any]] = []
+        for item in wiki_hits:
+            u = str(item.get("url") or "")
+            t = str(item.get("title") or "")
+            s = str(item.get("summary") or "")
+            if not allow_adult and _is_adult_content(u, t, s):
+                continue
+            if _score_web_relevance(q, tokens, t, u, s) <= 0:
+                continue
+            filtered_wiki.append(item)
+
+        official = [x for x in filtered_wiki if x["kind"] == "web_official"]
+        articles = [x for x in filtered_wiki if x["kind"] != "web_official"]
+
+        filtered_comm = [
+            x
+            for x in comm_hits
+            if (allow_adult or not _is_adult_content(str(x.get("url") or ""), str(x.get("title") or ""), str(x.get("summary") or "")))
+            and _score_web_relevance(q, tokens, str(x.get("title") or ""), str(x.get("url") or ""), str(x.get("summary") or "")) > 0
+        ]
 
         seen: set[str] = set()
-        for bucket in (official, local_matches, web_hits, articles, comm_hits):
+        buckets = (
+            (local_matches, official, web_hits, filtered_comm, articles)
+            if is_tech_query
+            else (official, web_hits, local_matches, articles, filtered_comm)
+        )
+        for bucket in buckets:
             for item in bucket:
                 u = item.get("url")
                 if u:
-                    norm = u.rstrip("/")
+                    norm = u.rstrip("/").lower()
                     if norm in seen:
                         continue
                     seen.add(norm)
                 results.append(item)
 
+        if web_card and not allow_adult:
+            card_u = str(web_card.get("url") or "")
+            if _is_adult_content(card_u, str(web_card.get("title") or ""), str(web_card.get("subtitle") or "")):
+                web_card = None
         knowledge_card = web_card
 
     return {

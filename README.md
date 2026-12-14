@@ -53,7 +53,14 @@ Download the standalone installer from **[GitHub Releases](https://github.com/DH
 2. **AppSec Scanner:** Multi-file SAST code audit, OSV.dev dependency CVE scanner, live HTTP/TLS probe, GitHub Actions CI posture audit, and SARIF 2.1.0 / CycloneDX 1.5 / OpenVEX exports.
 3. **Forensics Lab:** Ingests `.log`, `.json`, `.jsonl`, `.csv`, `.reg`, `.xml`/EVTX, `.pcap`, and `.pcapng` files with SHA-256 chain of custody, 21 MITRE ATT&CK rules, anomaly scoring, and Threat IOC enrichment.
 4. **Traffic Analyzer:** Models live captured browser traffic, URL crawls, or HAR/Nginx logs into stateful workflows, Role × Resource permission matrices, and a 5-point trust-boundary scorecard.
-5. **Web Proxy & Inspector:** Live browser **HTTP History**, **Target Site Map**, SSRF-guarded **Repeater**, **Decoder/Encoder** (`Base64`, `URL`, `HTML`, `Hex`, `JWT`, `SHA-256`), line-by-line **Comparer**, and **Token Entropy Analyzer** (Sequencer).
+5. **Web Proxy & Inspector Suite (`11` Modules):**
+   - **Dashboard:** Live telemetry overview, captured request metrics, passive findings summary, and engine event log.
+   - **Target (Site Map & Scope):** Domain allowlist scope rules, host-to-endpoint tree, extracted query parameters, per-host passive findings, and 1-click handoff to AppSec Scanner or Traffic Analyzer.
+   - **Proxy (Intercept · HTTP History · WebSockets · Match & Replace):** Pause/edit/forward/drop live browser page & API requests, search/filter captured HTTP transactions, log `ws://`/`wss://` WebSocket handshakes, and apply live request/response header or URL rewrite rules.
+   - **Passive Audit:** Automatic non-intrusive security header hygiene (`HSTS`, `CSP`, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, CORS, cookie flags), banner exposure, JS/response secret & source-map detection, plus Markdown report export.
+   - **Repeater:** Multi-tab HTTP/HTTPS request composer with `<` / `>` history, **Import cURL / Copy as cURL**, query parameter preview, follow-redirects toggle, and `Pretty JSON` / `Raw` / `Headers` / sandboxed `HTML Preview` / `Audit Notes` views.
+   - **Decoder & Comparer:** Chained `Base64`, `URL`, `HTML`, `Hex`, `Binary`, `\uXXXX`, `JWT`, `JSON Pretty`, `SHA-1`/`SHA-256`/`SHA-512` encoder/decoder + **Line**, **Word/Token**, and **Hex/Bytes** payload Comparer.
+   - **Sequencer, Logger, Organizer & Rules:** Token Shannon entropy & serial-correlation analyzer (with history harvester), unified CSV/JSONL event & traffic logger, bookmarked findings Organizer with notes/tags/Markdown export, and declarative custom passive regex rules.
 6. **Security Copilot:** Cross-module assistant that reads findings from every active workspace and the live browser header audit to prioritize risks and explain fixes in plain English.
 
 ---
