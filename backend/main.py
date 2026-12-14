@@ -23,6 +23,7 @@ from forensics import (
     generate_forensic_report,
 )
 from gold import analyze_gold_session
+from inspector import analyze_token_entropy, repeat_http_request
 from logs import log_buffer
 from orchestrator import run_campaign
 from shield import (
@@ -283,6 +284,42 @@ class CopilotAskRequest(BaseModel):
 async def copilot_ask(payload: CopilotAskRequest) -> JSONResponse:
     try:
         result = await ask_security_copilot(payload.question, payload.context)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result)
+
+
+class InspectorRepeatRequest(BaseModel):
+    method: str = Field("GET", min_length=1, max_length=16)
+    url: str = Field(..., min_length=1, max_length=4000)
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: str | None = Field(None, max_length=200_000)
+    follow_redirects: bool = False
+
+
+@app.post("/api/inspector/repeat")
+async def inspector_repeat(payload: InspectorRepeatRequest) -> JSONResponse:
+    try:
+        result = await repeat_http_request(
+            method=payload.method,
+            url=payload.url,
+            headers=payload.headers,
+            body=payload.body,
+            follow_redirects=payload.follow_redirects,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result)
+
+
+class InspectorEntropyRequest(BaseModel):
+    tokens: list[str] = Field(..., min_length=1, max_length=5000)
+
+
+@app.post("/api/inspector/entropy")
+async def inspector_entropy(payload: InspectorEntropyRequest) -> JSONResponse:
+    try:
+        result = analyze_token_entropy(payload.tokens)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(result)

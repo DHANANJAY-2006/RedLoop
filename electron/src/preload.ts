@@ -50,6 +50,22 @@ export type DesktopCookieSummary = {
   cookies: { name: string; httpOnly: boolean; secure: boolean; sameSite: string }[];
 };
 
+export type DesktopHttpHistoryEvent = {
+  id: string;
+  tabId: string;
+  ts: string;
+  method: string;
+  url: string;
+  host: string;
+  path: string;
+  status: number;
+  resourceType: string;
+  mimeType: string;
+  durationMs: number;
+  requestHeaders: Record<string, string>;
+  responseHeaders: Record<string, string>;
+};
+
 export type DesktopDownloadEvent = {
   filename: string;
   state: "completed" | "cancelled" | "interrupted";
@@ -127,6 +143,11 @@ const api = {
     const handler = (_: unknown, ev: DesktopDownloadEvent) => cb(ev);
     ipcRenderer.on("redloop:download-event", handler);
     return () => ipcRenderer.removeListener("redloop:download-event", handler);
+  },
+  onHttpHistory: (cb: (ev: DesktopHttpHistoryEvent) => void) => {
+    const handler = (_: unknown, ev: DesktopHttpHistoryEvent) => cb(ev);
+    ipcRenderer.on("redloop:http-history", handler);
+    return () => ipcRenderer.removeListener("redloop:http-history", handler);
   },
 };
 

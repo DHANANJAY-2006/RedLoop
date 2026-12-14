@@ -11,8 +11,10 @@ import {
 import {
   ActivePageAudit,
   CapturedTrafficEvent,
+  pushHttpHistory,
   updateFindingsContext,
 } from "@/lib/findingsStore";
+import type { InspectorTab } from "./WebInspector";
 import { API_BASE } from "@/lib/useCampaign";
 import { AppView, HomeShowcase, SHOWCASE_MODULES } from "./HomeShowcase";
 
@@ -94,6 +96,10 @@ const SearchResultsView = dynamic(
   () => import("./SearchResultsView").then((m) => m.SearchResultsView),
   { ssr: false, loading: ToolLoadingFallback },
 );
+const WebInspector = dynamic(
+  () => import("./WebInspector").then((m) => m.WebInspector),
+  { ssr: false, loading: ToolLoadingFallback },
+);
 
 type TabEntry = {
   id: string;
@@ -160,7 +166,18 @@ const TOOL_GROUPS: ToolMenuGroup[] = [
     ],
   },
   {
-    heading: "05 · AI Assistant",
+    heading: "05 · Web Proxy & Inspector",
+    items: [
+      { id: "insp-history", label: "HTTP History", badge: "PROXY", view: "inspector", subMode: "history" },
+      { id: "insp-sitemap", label: "Target Site Map", badge: "MAP", view: "inspector", subMode: "sitemap" },
+      { id: "insp-repeater", label: "Repeater", badge: "HTTP", view: "inspector", subMode: "repeater" },
+      { id: "insp-decoder", label: "Decoder", badge: "ENC", view: "inspector", subMode: "decoder" },
+      { id: "insp-comparer", label: "Comparer", badge: "DIFF", view: "inspector", subMode: "comparer" },
+      { id: "insp-sequencer", label: "Token Analyzer", badge: "BITS", view: "inspector", subMode: "sequencer" },
+    ],
+  },
+  {
+    heading: "06 · AI Assistant",
     items: [
       { id: "gpt", label: "Security Copilot", badge: "LIVE", view: "gpt" },
     ],
@@ -215,6 +232,17 @@ function formatTitle(
   }
   if (view === "gold" && subMode) {
     return subMode === "url" ? "URL Crawl" : "Traffic Model";
+  }
+  if (view === "inspector" && subMode) {
+    const names: Record<string, string> = {
+      history: "HTTP History",
+      sitemap: "Site Map",
+      repeater: "Repeater",
+      decoder: "Decoder",
+      comparer: "Comparer",
+      sequencer: "Token Analyzer",
+    };
+    return names[subMode] ?? "Web Inspector";
   }
   const mod = SHOWCASE_MODULES.find((m) => m.id === view);
   return mod?.name ?? "RedLoop";
@@ -354,6 +382,10 @@ export function SecBrowserShell() {
       setLatestDownload(ev);
     });
 
+    const unsubHttp = bridge.onHttpHistory((ev) => {
+      pushHttpHistory(ev);
+    });
+
     const unsubNewTab = bridge.onOpenNewTab((req) => {
       const id = `tab-${nextTabId.current++}`;
       const title = formatTitle("web", null, undefined, req.url);
@@ -382,6 +414,7 @@ export function SecBrowserShell() {
       unsubTrackers();
       unsubPerms();
       unsubDownload();
+      unsubHttp();
       unsubNewTab();
     };
   }, []);
@@ -652,7 +685,14 @@ export function SecBrowserShell() {
       const parts = ql.replace("redloop://", "").split("/");
       const mod = parts[0];
       const subMode = parts[1] ?? null;
-      if (mod === "arena" || mod === "shield" || mod === "eye" || mod === "gold" || mod === "gpt") {
+      if (
+        mod === "arena" ||
+        mod === "shield" ||
+        mod === "eye" ||
+        mod === "gold" ||
+        mod === "inspector" ||
+        mod === "gpt"
+      ) {
         navigateTab(activeTab.id, { view: mod, subMode });
         return;
       }
@@ -1209,6 +1249,15 @@ export function SecBrowserShell() {
                   </button>
                   <button
                     type="button"
+                    onClick={() =>
+                      openOrSwitchView("inspector", { subMode: "repeater", target: activeAudit.url })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-700 text-zinc-200 text-[11px] font-mono hover:border-red-500/40"
+                  >
+                    Repeater →
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openOrSwitchView("gpt")}
                     className="px-2.5 py-1.5 rounded-lg border border-zinc-700 text-zinc-200 text-[11px] font-mono hover:border-red-500/40"
                   >
@@ -1575,6 +1624,14 @@ export function SecBrowserShell() {
                 <RedGold
                   initialMode={(tab.subMode as "url" | "trace" | undefined) ?? "url"}
                   initialTarget={tab.target ?? ""}
+                />
+              )}
+
+              {tab.view === "inspector" && (
+                <WebInspector
+                  initialTab={(tab.subMode as InspectorTab | undefined) ?? "history"}
+                  initialTarget={tab.target ?? ""}
+                  onOpenTool={(view, opts) => openOrSwitchView(view, opts)}
                 />
               )}
 

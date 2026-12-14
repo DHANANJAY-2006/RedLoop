@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { API_BASE } from "@/lib/useCampaign";
 
-export type BrowserTargetView = "home" | "arena" | "shield" | "eye" | "gold" | "gpt";
+export type BrowserTargetView = "home" | "arena" | "shield" | "eye" | "gold" | "inspector" | "gpt";
 
 type SearchResultItem = {
   kind: string;

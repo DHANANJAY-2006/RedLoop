@@ -47,13 +47,14 @@ Download the standalone installer from **[GitHub Releases](https://github.com/DH
 
 ---
 
-## Integrated Security Workspaces (`5` Lazy-Loaded Modules)
+## Integrated Security Workspaces (`6` Lazy-Loaded Modules)
 
 1. **Detection Lab:** Autonomous purple-team attack simulator & Sigma YAML rule verifier tested against 200 benign traffic records.
 2. **AppSec Scanner:** Multi-file SAST code audit, OSV.dev dependency CVE scanner, live HTTP/TLS probe, GitHub Actions CI posture audit, and SARIF 2.1.0 / CycloneDX 1.5 / OpenVEX exports.
 3. **Forensics Lab:** Ingests `.log`, `.json`, `.jsonl`, `.csv`, `.reg`, `.xml`/EVTX, `.pcap`, and `.pcapng` files with SHA-256 chain of custody, 21 MITRE ATT&CK rules, anomaly scoring, and Threat IOC enrichment.
 4. **Traffic Analyzer:** Models live captured browser traffic, URL crawls, or HAR/Nginx logs into stateful workflows, Role × Resource permission matrices, and a 5-point trust-boundary scorecard.
-5. **Security Copilot:** Cross-module assistant that reads findings from every active workspace and the live browser header audit to prioritize risks and explain fixes in plain English.
+5. **Web Proxy & Inspector:** Live browser **HTTP History**, **Target Site Map**, SSRF-guarded **Repeater**, **Decoder/Encoder** (`Base64`, `URL`, `HTML`, `Hex`, `JWT`, `SHA-256`), line-by-line **Comparer**, and **Token Entropy Analyzer** (Sequencer).
+6. **Security Copilot:** Cross-module assistant that reads findings from every active workspace and the live browser header audit to prioritize risks and explain fixes in plain English.
 
 ---
 

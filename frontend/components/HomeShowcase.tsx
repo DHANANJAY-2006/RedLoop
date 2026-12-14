@@ -2,7 +2,7 @@
 
 import { FormEvent, useState } from "react";
 
-export type AppView = "home" | "arena" | "shield" | "eye" | "gold" | "gpt";
+export type AppView = "home" | "arena" | "shield" | "eye" | "gold" | "inspector" | "gpt";
 type ModuleId = Exclude<AppView, "home">;
 
 export type ShowcaseModule = {
@@ -48,8 +48,16 @@ export const SHOWCASE_MODULES: ShowcaseModule[] = [
     live: true,
   },
   {
-    id: "gpt",
+    id: "inspector",
     num: "05",
+    kaliCategory: "Web Proxy & Inspector",
+    name: "Web Inspector",
+    subtitle: "HTTP History · Repeater · Decoder · Comparer",
+    live: true,
+  },
+  {
+    id: "gpt",
+    num: "06",
     kaliCategory: "AI Assistant",
     name: "Security Copilot",
     subtitle: "Cross-Module Explainer",
@@ -109,6 +117,13 @@ export function HomeShowcase({
           className="hover:text-white hover:underline transition-colors"
         >
           Traffic
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectView("inspector")}
+          className="hover:text-white hover:underline transition-colors"
+        >
+          Inspector
         </button>
         <button
           type="button"

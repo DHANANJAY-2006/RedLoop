@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import type { DesktopHttpHistoryEvent } from "./desktopBridge";
 
 export type ActivePageAudit = {
   url: string;
@@ -68,7 +69,9 @@ export type WorkspaceFindingsContext = {
 const STORAGE_KEY = "redloop.workspace_findings.v1";
 
 let state: WorkspaceFindingsContext = {};
+let httpHistoryState: DesktopHttpHistoryEvent[] = [];
 const listeners = new Set<() => void>();
+const historyListeners = new Set<() => void>();
 
 function loadInitial() {
   if (typeof window === "undefined") return;
@@ -119,6 +122,29 @@ export function useFindingsContext(): WorkspaceFindingsContext {
     },
     () => state,
     () => EMPTY_SNAPSHOT,
+  );
+}
+
+export function pushHttpHistory(ev: DesktopHttpHistoryEvent) {
+  httpHistoryState = [ev, ...httpHistoryState].slice(0, 300);
+  historyListeners.forEach((fn) => fn());
+}
+
+export function clearHttpHistory() {
+  httpHistoryState = [];
+  historyListeners.forEach((fn) => fn());
+}
+
+const EMPTY_HISTORY: DesktopHttpHistoryEvent[] = [];
+
+export function useHttpHistory(): DesktopHttpHistoryEvent[] {
+  return useSyncExternalStore(
+    (cb) => {
+      historyListeners.add(cb);
+      return () => historyListeners.delete(cb);
+    },
+    () => httpHistoryState,
+    () => EMPTY_HISTORY,
   );
 }
 

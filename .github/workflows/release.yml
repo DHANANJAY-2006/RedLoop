@@ -57,6 +57,7 @@ jobs:
             --hidden-import copilot \
             --hidden-import forensics \
             --hidden-import gold \
+            --hidden-import inspector \
             --hidden-import orchestrator \
             --hidden-import shield \
             --hidden-import target \
@@ -129,6 +130,7 @@ jobs:
             --hidden-import copilot `
             --hidden-import forensics `
             --hidden-import gold `
+            --hidden-import inspector `
             --hidden-import orchestrator `
             --hidden-import shield `
             --hidden-import target `

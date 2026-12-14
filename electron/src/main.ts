@@ -140,6 +140,27 @@ let embeddedBackendProc: ChildProcess | null = null;
 
 const siteTabs = new Map<string, SiteTabRecord>();
 const hookedPartitions = new Set<string>();
+const pendingReqMeta = new Map<
+  number,
+  { startMs: number; requestHeaders: Record<string, string> }
+>();
+
+function sanitizeHeaderMap(
+  headers: Record<string, string | string[]> | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers) return out;
+  for (const [k, v] of Object.entries(headers)) {
+    const kl = k.toLowerCase();
+    if (kl === "cookie" || kl === "set-cookie" || kl === "authorization" || kl === "x-api-key") {
+      out[k] = "[REDACTED]";
+    } else {
+      const val = Array.isArray(v) ? v.join(", ") : String(v);
+      out[k] = val.slice(0, 500);
+    }
+  }
+  return out;
+}
 
 function checkBackendAlive(): Promise<boolean> {
   return new Promise((resolve) => {
@@ -437,11 +458,24 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
       reqHeaders["User-Agent"] = customUa;
     }
 
+    if (details.url.startsWith("http://") || details.url.startsWith("https://")) {
+      if (pendingReqMeta.size > 600) {
+        pendingReqMeta.clear();
+      }
+      pendingReqMeta.set(details.id, {
+        startMs: Date.now(),
+        requestHeaders: sanitizeHeaderMap(reqHeaders),
+      });
+    }
+
     callback({ requestHeaders: reqHeaders });
   });
 
-  // 4. Header Audit & Live Traffic Capture
+  // 4. Header Audit, Passive HTTP History & Live Traffic Capture
   ses.webRequest.onCompleted((details) => {
+    const meta = pendingReqMeta.get(details.id);
+    pendingReqMeta.delete(details.id);
+
     if (!details.url.startsWith("http://") && !details.url.startsWith("https://")) {
       return;
     }
@@ -467,30 +501,58 @@ function attachSessionHooks(partition: string, tabIdForPartition?: string) {
       shellView?.webContents.send("redloop:page-audit", audit);
     }
 
-    if (captureEnabled && shellView && !shellView.webContents.isDestroyed()) {
+    if (shellView && !shellView.webContents.isDestroyed()) {
+      let host = "";
       let parsedPath = "/";
       try {
         const u = new URL(details.url);
+        host = u.host;
         parsedPath = `${u.pathname}${u.search}`;
       } catch {
         parsedPath = details.url;
       }
 
-      shellView.webContents.send("redloop:traffic-event", {
-        id: `cap-${trafficSeq++}`,
+      const respHeadersClean = sanitizeHeaderMap(details.responseHeaders);
+      const mimeType =
+        respHeadersClean["content-type"] ||
+        respHeadersClean["Content-Type"] ||
+        details.resourceType;
+      const durationMs = meta ? Math.max(0, Date.now() - meta.startMs) : 0;
+
+      shellView.webContents.send("redloop:http-history", {
+        id: `http-${trafficSeq}`,
         tabId: resolvedTabId,
         ts: new Date().toISOString(),
         method: details.method || "GET",
         url: details.url,
+        host,
         path: parsedPath,
         status: details.statusCode,
         resourceType: details.resourceType,
-        role: partition.includes("iso") ? "isolated_session" : "browser_user",
-        actor: partition.includes("iso") ? "sandbox-tab" : "redloop-browser",
-        note: details.responseHeaders
-          ? sanitizeHeadersForCapture(details.responseHeaders)
-          : "",
+        mimeType: String(mimeType).split(";")[0].trim(),
+        durationMs,
+        requestHeaders: meta?.requestHeaders ?? {},
+        responseHeaders: respHeadersClean,
       });
+
+      if (captureEnabled) {
+        shellView.webContents.send("redloop:traffic-event", {
+          id: `cap-${trafficSeq}`,
+          tabId: resolvedTabId,
+          ts: new Date().toISOString(),
+          method: details.method || "GET",
+          url: details.url,
+          path: parsedPath,
+          status: details.statusCode,
+          resourceType: details.resourceType,
+          role: partition.includes("iso") ? "isolated_session" : "browser_user",
+          actor: partition.includes("iso") ? "sandbox-tab" : "redloop-browser",
+          note: details.responseHeaders
+            ? sanitizeHeadersForCapture(details.responseHeaders)
+            : "",
+        });
+      }
+      trafficSeq += 1;
     }
   });
 

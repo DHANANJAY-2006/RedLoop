@@ -28,6 +28,22 @@ export type DesktopCookieSummary = {
   cookies: { name: string; httpOnly: boolean; secure: boolean; sameSite: string }[];
 };
 
+export type DesktopHttpHistoryEvent = {
+  id: string;
+  tabId: string;
+  ts: string;
+  method: string;
+  url: string;
+  host: string;
+  path: string;
+  status: number;
+  resourceType: string;
+  mimeType: string;
+  durationMs: number;
+  requestHeaders: Record<string, string>;
+  responseHeaders: Record<string, string>;
+};
+
 export type DesktopDownloadEvent = {
   filename: string;
   state: "completed" | "cancelled" | "interrupted";
@@ -75,6 +91,7 @@ export type DesktopBridge = {
   onTrackerCount: (cb: (count: number) => void) => () => void;
   onBlockedPermission: (cb: (info: { permission: string; count: number }) => void) => () => void;
   onDownloadEvent: (cb: (ev: DesktopDownloadEvent) => void) => () => void;
+  onHttpHistory: (cb: (ev: DesktopHttpHistoryEvent) => void) => () => void;
 };
 
 export function getDesktopBridge(): DesktopBridge | null {

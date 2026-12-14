@@ -110,6 +110,15 @@ REDLOOP_TOOLS_INDEX: list[dict[str, Any]] = [
         "summary": "Reads findings from AppSec Scanner, Forensics Lab, and Traffic Analyzer to prioritize risks and explain remediation steps in plain English.",
         "tags": ["copilot", "assistant", "ai", "gpt", "explain", "remediation"],
     },
+    {
+        "title": "Web Inspector · HTTP History, Site Map & Repeater",
+        "breadcrumb": "redloop://inspector/history",
+        "category": "RedLoop Tool",
+        "view": "inspector",
+        "subMode": "history",
+        "summary": "Inspect live HTTP request/response history, browse Target Site Map trees, replay requests in Repeater, transform data in Decoder, diff payloads in Comparer, and test token entropy.",
+        "tags": ["inspector", "proxy", "http history", "site map", "repeater", "decoder", "comparer", "sequencer", "entropy", "burp", "web proxy"],
+    },
 ]
 
 TECH_KB: list[dict[str, Any]] = [
